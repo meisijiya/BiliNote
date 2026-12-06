@@ -463,7 +463,7 @@ BiliNote/
 │   ├── content.ts             # 视频上下文、播放时间与跳转
 │   ├── sidepanel/             # 课程 / 对话 / 笔记 / 我的
 │   └── options/               # 模型、连接器、隐私与数据管理
-├── components/                # UI 原语、Markdown、Tabs、图标与时间戳
+├── components/                # UI 原语、Markdown、Tabs、图标、时间戳、RichText 与 VisualBlocks
 ├── lib/
 │   ├── bilibili/              # URL、WBI、视频、字幕、弹幕与音轨
 │   ├── summarize/             # 分块、Prompt、Map-Reduce 与校验
@@ -472,7 +472,7 @@ BiliNote/
 │   ├── chat/                  # 上下文、Prompt、存储、联网与笔记写入
 │   ├── storage/               # Dexie 与 chrome.storage
 │   ├── notion/                # Notion Client、Markdown 转 blocks、同步
-│   ├── connectors/            # Registry、MCP、ima、语雀、Notion 与 Local Bridge
+│   ├── connectors/            # Registry、MCP、ima、语雀、Notion、Obsidian REST 与 Local Bridge
 │   └── stats/                 # 学习事件日期工具与统计聚合
 ├── scripts/
 │   ├── bridge.mjs             # Local Markdown Bridge / stdio MCP proxy

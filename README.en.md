@@ -425,7 +425,7 @@ BiliNote/
 │   ├── content.ts             # video context, playback time, and seek
 │   ├── sidepanel/             # Course / Chat / Notes / Profile
 │   └── options/               # models, connectors, privacy, and data management
-├── components/                # UI primitives, Markdown, Tabs, icons, timestamps
+├── components/                # UI primitives, Markdown, Tabs, icons, timestamps, RichText, VisualBlocks
 ├── lib/
 │   ├── bilibili/              # URL, WBI, video, subtitles, danmaku, and audio tracks
 │   ├── summarize/             # chunking, prompts, Map-Reduce, validation
@@ -434,7 +434,7 @@ BiliNote/
 │   ├── chat/                  # context, prompts, storage, web search, note writes
 │   ├── storage/               # Dexie and chrome.storage
 │   ├── notion/                # Notion client, Markdown-to-blocks, synchronization
-│   ├── connectors/            # registry, MCP, ima, Yuque, Notion, and Local Bridge
+│   ├── connectors/            # registry, MCP, ima, Yuque, Notion, Obsidian REST, and Local Bridge
 │   └── stats/                 # study-event date helpers and aggregation
 ├── scripts/
 │   ├── bridge.mjs             # Local Markdown Bridge / stdio MCP proxy
