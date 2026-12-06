@@ -3,6 +3,7 @@
  * 表：videos / subtitles / summaries / notes（noteVersions 等随笔记功能再加）。
  */
 import Dexie, { type EntityTable } from 'dexie';
+import { browser } from 'wxt/browser';
 import type { Cue, VideoPage } from '../bilibili/types';
 import type { AnalysisResult, VisualBlock } from '../summarize/types';
 import type { NoteStyle } from '../summarize/style';
@@ -147,14 +148,10 @@ db.version(3).stores({
   chatTurns: 'id, topicId, &clientRequestId',
 });
 
-// v6：分析分段摘要检查点（SW 被杀后断点续跑，不重复烧已完成分段的 token）
-db.version(6).stores({
-  analysisChunks: '++id, bvid, [bvid+cid], &[bvid+cid+signature+index]',
-});
-
-// v7：学习事件独立成表（只增不删），历史不再随笔记/缓存删除而回退
-db.version(7).stores({
-  studyEvents: '++id, &key, day, kind, bvid, [day+kind]',
+// v4：新增知识连接器同步映射（纯加表，无数据迁移）。
+// connectorSync 按 (noteId, connectorId) 逻辑唯一（见 saveConnectorSync）。
+db.version(4).stores({
+  connectorSync: '++id, noteId, connectorId',
 });
 
 // v5：分析结果缓存增加笔记风格维度（缓存键 [bvid+cid+modelId+style]）；
@@ -172,6 +169,16 @@ db.version(5)
         row.style = row.style ?? 'standard';
       }),
   );
+
+// v6：分析分段摘要检查点（SW 被杀后断点续跑，不重复烧已完成分段的 token）
+db.version(6).stores({
+  analysisChunks: '++id, bvid, [bvid+cid], &[bvid+cid+signature+index]',
+});
+
+// v7：学习事件独立成表（只增不删），历史不再随笔记/缓存删除而回退
+db.version(7).stores({
+  studyEvents: '++id, &key, day, kind, bvid, [day+kind]',
+});
 
 // ---------- 学习事件 ----------
 
@@ -198,9 +205,13 @@ function dayKeyOf(ts: number): string {
   ).padStart(2, '0')}`;
 }
 
-/** 事件表为空时的一次性回填：把当前存量数据补成事件（之后不再依赖存量） */
+/** 回填标记：独立于表内容，避免「先落一条新事件导致历史永不回填」 */
+const BACKFILL_FLAG = 'bilinoteStudyBackfilled';
+
+/** 首次升级时把存量数据补成事件；用独立标记判定，只跑一次 */
 export async function backfillStudyEvents(): Promise<void> {
-  if ((await db.studyEvents.count()) > 0) return;
+  const flag = await browser.storage.local.get(BACKFILL_FLAG);
+  if (flag?.[BACKFILL_FLAG]) return;
   const [summaries, notes, turns, topics, sessions] = await Promise.all([
     db.summaries.toArray(),
     db.notes.toArray(),
@@ -212,8 +223,9 @@ export async function backfillStudyEvents(): Promise<void> {
     topics.map((t) => [t.id, sessions.find((s) => s.id === t.sessionId)?.bvid] as const),
   );
   for (const s of summaries) {
+    // 一次分析 = 一次活动：key 带 createdAt，同分 P 重分析/换风格不被压成一条
     await recordStudyEvent({
-      key: `analyze:${s.bvid}:${s.cid}`,
+      key: `analyze:${s.bvid}:${s.cid}:${s.createdAt}`,
       kind: 'analyze',
       bvid: s.bvid,
       cid: s.cid,
@@ -240,6 +252,7 @@ export async function backfillStudyEvents(): Promise<void> {
       createdAt: t.createdAt,
     });
   }
+  await browser.storage.local.set({ [BACKFILL_FLAG]: Date.now() });
 }
 
 // ---------- 便捷读写 ----------
@@ -594,12 +607,6 @@ export interface ConnectorSyncRow {
   syncStatus: ConnectorSyncStatus;
   error?: string;
 }
-
-// v4：新增知识连接器同步映射（纯加表，无数据迁移）。
-// connectorSync 按 (noteId, connectorId) 逻辑唯一（见 saveConnectorSync）。
-db.version(4).stores({
-  connectorSync: '++id, noteId, connectorId',
-});
 
 // ---------- 知识连接器同步映射 ----------
 

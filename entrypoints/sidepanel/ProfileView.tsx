@@ -1,5 +1,5 @@
 /** 「我的」Tab：个人学习仪表盘（学习档案 / 五项统计 / 26 周活动热力图 / 课程进度 / 活动洞察）。
- *  数据全部从既有 Dexie 表现算（lib/stats），不落任何新事件表；
+ *  统计读只增不删的 Dexie `studyEvents` 表（ADR 0003），课程与分 P 信息仍从 videos/summaries 取；
  *  仅在 Tab 可见时加载并每 10s 轮询刷新（App 以 visible 传入）。 */
 import { useCallback, useEffect, useState } from 'react';
 import { Card, ProgressBar, SectionTitle } from '../../components/ui';

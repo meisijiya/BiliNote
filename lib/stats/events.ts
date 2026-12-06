@@ -1,7 +1,7 @@
 /**
- * 学习事件统一层（「我的」Tab 数据统计）。
- * 不新建事件表：分析 / 笔记 / 问答三类事件全部由既有 Dexie 表计算得出，
- * 统一为按本地时区「日」分桶的 StudyEvent，供 compute.ts 聚合。
+ * 学习事件的日期工具与既有数据推导（「我的」Tab 数据统计）。
+ * 统计的正式来源是只增不删的 Dexie `studyEvents` 表（见 ADR 0003）；
+ * 这里的 collectEvents 只用于 `studyEvents` 之前的历史回填。
  */
 
 export type StudyEventKind = 'analyze' | 'note' | 'qa';

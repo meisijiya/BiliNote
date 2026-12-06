@@ -1084,8 +1084,9 @@ function launchJob(job: AnalysisJob): void {
           result,
           createdAt: Date.now(),
         });
+        // 一次分析 = 一次活动：成功落缓存后追加事件，重分析/换风格各算一次
         await recordStudyEvent({
-          key: `analyze:${raw.bvid}:${cid}`,
+          key: `analyze:${raw.bvid}:${cid}:${Date.now()}`,
           kind: 'analyze',
           bvid: raw.bvid,
           cid,

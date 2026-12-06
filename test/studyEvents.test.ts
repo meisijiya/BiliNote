@@ -1,6 +1,21 @@
 // 只增不删的学习事件表：幂等记录、回填、删除笔记/缓存后历史不丢
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+// 回填标记存在 chrome.storage.local：用内存桩替代
+const memory: Record<string, unknown> = {};
+vi.mock('wxt/browser', () => ({
+  browser: {
+    storage: {
+      local: {
+        get: async (key: string) => (key in memory ? { [key]: memory[key] } : {}),
+        set: async (obj: Record<string, unknown>) => {
+          Object.assign(memory, obj);
+        },
+      },
+    },
+  },
+}));
 import {
   backfillStudyEvents,
   createNote,
@@ -12,6 +27,7 @@ import {
 } from '../lib/storage';
 
 beforeEach(async () => {
+  for (const k of Object.keys(memory)) delete memory[k];
   await Promise.all([
     db.notes.clear(),
     db.noteVersions.clear(),
@@ -61,6 +77,14 @@ describe('studyEvents 只增不删', () => {
     expect(once).toBe(1);
     await backfillStudyEvents();
     expect(await db.studyEvents.count()).toBe(once);
+  });
+
+  it('先落了新事件也不会跳过历史回填', async () => {
+    await createNote({ bvid: 'BV1', cid: 1, title: 'n', contentMd: 'x' });
+    await db.studyEvents.clear();
+    await recordStudyEvent({ key: 'qa:new', kind: 'qa' });
+    await backfillStudyEvents();
+    expect(await db.studyEvents.count()).toBe(2);
   });
 
   it('记录时按本地日期分桶', async () => {

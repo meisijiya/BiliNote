@@ -8,10 +8,11 @@
 
 新增 Dexie 表 `studyEvents`（v7），只追加、不因业务删除而清理：
 
-- 字段：`key`（唯一，用于幂等）、`day`（本地时区 `YYYY-MM-DD`）、`kind`（`analyze | note | qa`）、可选的 `bvid` / `cid`、`createdAt`。
+- 字段：`key`（唯一）、`day`（本地时区 `YYYY-MM-DD`）、`kind`（`analyze | note | qa`）、可选的 `bvid` / `cid`、`createdAt`。
+- 去重键：`analyze:<bvid>:<cid>:<createdAt>`（一次分析 = 一次活动）、`note:<noteId>`、`qa:<turnId>`。
 - 写入点：分析缓存成功落库后记 `analyze:bvid:cid`；新建笔记记 `note:<id>`；问答轮次变为 `done` 记 `qa:<turnId>`。
 - 统计只读该表；`notes` / `summaries` / `chatTurns` 仍只用于内容与去重。
-- 首次访问统计时若事件表为空，从存量数据一次性回填（`backfillStudyEvents`），之后不再重算。
+- 首次访问统计时按 `chrome.storage.local` 的独立标记做一次性回填（`backfillStudyEvents`），不依赖表是否为空，避免「先落了新事件导致历史永不回填」。
 - 导出包含该表；`清空本地数据` 会连同事件一起删除（用户显式要求重置）。
 
 ## 后果
