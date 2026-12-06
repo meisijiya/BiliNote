@@ -7,8 +7,8 @@ BiliNote 是一个 local-first、BYOK 的 Chrome MV3 扩展（WXT + React + Type
 - 没有托管后端。视频元信息、字幕缓存、笔记、问答记录存在浏览器：Dexie/IndexedDB 存业务数据，`chrome.storage` 存配置与偏好。
 - 模型（OpenAI-compatible）、语音转写（STT）、知识库同步全部由用户配置，请求从 Service Worker 直连。
 - 字幕优先读 B 站已有字幕；无字幕时只有用户主动点击才走 STT（Beta，单文件 ≤ 25MB，不分段）。
-- 本地笔记是 source of truth，外部知识库（Notion / ima / 语雀 / MCP / 本地 Bridge）是派生产物。
-- 当前版本 0.1.1，pre-alpha。
+- 本地笔记是 source of truth，外部知识库（Notion / ima / 语雀 / MCP / Obsidian Local REST API / 本地 Bridge）是派生产物。
+- 当前版本 0.2.0，pre-alpha。
 
 ## Architecture & Data Flow
 
@@ -150,7 +150,7 @@ pnpm verify:bili    # 真实网络校验 B 站链路，手动执行
 ## Testing & QA
 
 - 框架：Vitest 4，`environment: 'node'`，只收 `test/**/*.test.ts`（`vitest.config.ts`）。
-- 35 个测试文件，按领域一一对应：`test/pipeline.test.ts`、`test/dbNotes.test.ts`、`test/chatStream.test.ts`、`test/mcpConnector.test.ts` 等。新增模块就在 `test/<module>.test.ts` 补。
+- 36 个测试文件，按领域一一对应：`test/pipeline.test.ts`、`test/dbNotes.test.ts`、`test/chatStream.test.ts`、`test/mcpConnector.test.ts` 等。新增模块就在 `test/<module>.test.ts` 补。
 - 隔离手段：
   - `test/mockBrowser.ts` 提供内存版 `chrome.storage`，必须**在 `vi.mock` 工厂里动态 import**（避免 hoist 顺序问题）。
   - IndexedDB 用 `fake-indexeddb`。

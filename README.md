@@ -38,7 +38,7 @@ BiliNote 把视频学习拆成四个连续界面，并让同一份本地课程�
 | **课程** | 识别当前视频与分 P，读取已有字幕或按需语音转写，生成课程大纲、分段总结、重点、拓展知识与注意事项 |
 | **对话** | 冻结当前播放位置，用附近字幕、课程结构和笔记摘录回答问题；完整回答可写入课程笔记 |
 | **笔记** | 编辑和预览 Markdown，保留时间戳，并把本地笔记同步到所选知识库；底层会保留最近版本 |
-| **我的** | 直接从本地分析、笔记和问答记录计算学习统计、连续天数、活动热力图与课程进度 |
+| **我的** | 从只增不删的本地学习事件表计算统计、连续天数、活动热力图与课程进度 |
 
 项目没有托管业务后端。视频上下文、笔记、分析缓存和问答记录保存在浏览器；模型调用、语音转写和知识库同步从扩展直接发往用户配置的服务。
 
@@ -110,8 +110,10 @@ flowchart LR
     Sync --> Ima["ima OpenAPI"]
     Sync --> Yuque["Yuque OpenAPI"]
     Sync --> MCP["Remote MCP"]
-    Sync --> Bridge["Local Bridge"]
-    Bridge --> Vault["Obsidian / Markdown Vault"]
+    Sync --> Obsidian["Obsidian Local REST API"]
+    Obsidian --> Vault["Obsidian / Markdown Vault"]
+    Sync --> Bridge["Local Bridge（legacy）"]
+    Bridge --> Vault
     Bridge --> Stdio["stdio MCP Server"]
 ```
 
@@ -278,7 +280,7 @@ Dexie 数据库名为 `bilinote`：
 | --- | --- | --- |
 | `videos` | `bvid` | 视频元信息、分 P、首次与最近访问时间 |
 | `subtitles` | `bvid + cid` | 归一化字幕 Cue、语言、人工 / Bilibili AI / STT 来源、缓存时间 |
-| `summaries` | `bvid + cid + modelId` | 结构化课程分析与输入 token 粗估 |
+| `summaries` | `bvid + cid + modelId + style` | 结构化课程分析（按笔记风格分键）、输入 token 粗估 |
 | `notes` | 自增 ID | Markdown、模板、来源、`dirty`、`rev` 与时间戳 |
 | `noteVersions` | 自增 ID | 每份笔记最近 10 个内容版本 |
 | `chatSessions` | `bvid + cid` | 课程会话与目标笔记 |
@@ -286,6 +288,8 @@ Dexie 数据库名为 `bilinote`：
 | `chatTurns` | Turn ID / `clientRequestId` | 问题、回答、生成状态和写笔记状态 |
 | `notionMappings` | Note ID | Notion 页面树、scope、冲突基线和同步状态 |
 | `connectorSync` | Note ID + Connector ID | 非 Notion 外部文档 ID 和同步状态 |
+| `analysisChunks` | `bvid + cid + signature + index` | 分析分段检查点，Service Worker 被杀后续跑不重烧 token |
+| `studyEvents` | 自增 ID / 唯一 `key` | 只增不删的学习事件（分析 / 笔记 / 问答），统计与热力图的来源 |
 
 ### chrome.storage：配置
 
@@ -306,7 +310,7 @@ BiliNote 的 Local-first 指“业务数据默认以本地浏览器为主”，�
 | 用户配置的模型端点 | 分析字幕；或 Chat 的最小上下文与问题 | 用户主动分析或提问 |
 | 用户配置的语音转写端点 | 当前分 P 的 DASH 音频或 MP4 混流、所选 model；“测试”操作会发送 1 秒本地生成的静音 WAV | 用户点击“使用语音转写”或测试 STT 连接 |
 | 当前激活知识库连接器 | 目标笔记 Markdown 与课程 / 分 P 标题 | 手动同步或已启用的自动同步 |
-| 无 | 本地学习统计 | 直接从 Dexie 计算，不发送遥测 |
+| 无 | 本地学习统计 | 只读本地 Dexie 事件表，不发送遥测 |
 
 Chat 提供三个逐源开关：课程内容、当前笔记摘录、播放元信息。代码默认开启，但只组装当前问题需要的字幕窗口和受限摘录；任一来源都能在 Options 中关闭。
 
@@ -469,7 +473,7 @@ BiliNote/
 │   ├── storage/               # Dexie 与 chrome.storage
 │   ├── notion/                # Notion Client、Markdown 转 blocks、同步
 │   ├── connectors/            # Registry、MCP、ima、语雀、Notion 与 Local Bridge
-│   └── stats/                 # 本地学习事件与统计聚合
+│   └── stats/                 # 学习事件日期工具与统计聚合
 ├── scripts/
 │   ├── bridge.mjs             # Local Markdown Bridge / stdio MCP proxy
 │   └── verify-bili.mjs        # Bilibili 只读实网验证

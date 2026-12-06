@@ -38,7 +38,7 @@ BiliNote organizes video learning into four connected surfaces backed by the sam
 | **Course** | Detect the current video and part, read existing subtitles or run opt-in speech-to-text, and generate an outline, section summaries, key points, extensions, and caveats |
 | **Chat** | Freeze the current playback position and answer with nearby subtitles, course structure, and a note excerpt; completed answers can be recorded into the course note |
 | **Notes** | Edit and preview Markdown, preserve timestamps, and sync the local note to a selected knowledge base; the storage layer keeps recent versions |
-| **Profile** | Compute learning totals, streaks, an activity heatmap, and course progress directly from local analysis, note, and Q&A records |
+| **Profile** | Compute learning totals, streaks, an activity heatmap, and course progress from the append-only local study-event table |
 
 The project has no hosted application backend. Video context, notes, analysis caches, and chat history live in the browser. Model calls, speech-to-text, and knowledge-base writes go directly from the extension to services configured by the user.
 
@@ -110,8 +110,10 @@ flowchart LR
     Sync --> Ima["ima OpenAPI"]
     Sync --> Yuque["Yuque OpenAPI"]
     Sync --> MCP["Remote MCP"]
-    Sync --> Bridge["Local Bridge"]
-    Bridge --> Vault["Obsidian / Markdown Vault"]
+    Sync --> Obsidian["Obsidian Local REST API"]
+    Obsidian --> Vault["Obsidian / Markdown Vault"]
+    Sync --> Bridge["Local Bridge (legacy)"]
+    Bridge --> Vault
     Bridge --> Stdio["stdio MCP Server"]
 ```
 
@@ -251,7 +253,7 @@ The Dexie database is named `bilinote`:
 | --- | --- | --- |
 | `videos` | `bvid` | Video metadata, parts, first-seen and last-viewed times |
 | `subtitles` | `bvid + cid` | Normalized cues, language, human / Bilibili AI / STT source, and cache time |
-| `summaries` | `bvid + cid + modelId` | Structured course analysis and estimated input tokens |
+| `summaries` | `bvid + cid + modelId + style` | Structured course analysis and estimated input tokens |
 | `notes` | Auto-increment ID | Markdown, template, source, `dirty`, `rev`, and timestamps |
 | `noteVersions` | Auto-increment ID | The latest 10 content versions per note; storage only, with no restoration UI yet |
 | `chatSessions` | `bvid + cid` | Course session and target note |
@@ -259,6 +261,8 @@ The Dexie database is named `bilinote`:
 | `chatTurns` | Turn ID / `clientRequestId` | Question, answer, generation state, and note-write state |
 | `notionMappings` | Note ID | Notion page tree, scope, conflict baseline, and sync status |
 | `connectorSync` | Note ID + Connector ID | Non-Notion external document ID and sync status |
+| `analysisChunks` | `bvid + cid + signature + index` | Per-chunk analysis checkpoints so a suspended service worker resumes without paying twice |
+| `studyEvents` | auto ID / unique `key` | Append-only study events (analyze / note / qa) backing the stats and heatmap |
 
 ### chrome.storage: configuration
 
@@ -431,7 +435,7 @@ BiliNote/
 │   ├── storage/               # Dexie and chrome.storage
 │   ├── notion/                # Notion client, Markdown-to-blocks, synchronization
 │   ├── connectors/            # registry, MCP, ima, Yuque, Notion, and Local Bridge
-│   └── stats/                 # local study events and aggregation
+│   └── stats/                 # study-event date helpers and aggregation
 ├── scripts/
 │   ├── bridge.mjs             # Local Markdown Bridge / stdio MCP proxy
 │   └── verify-bili.mjs        # read-only live Bilibili verification
