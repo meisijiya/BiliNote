@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  hasQaSection,
+  mergeCourseIntoNote,
   appendQaBlock,
   buildChatNoteInit,
   hasQaBlock,
@@ -115,5 +117,31 @@ describe('removeQaBlock', () => {
   it('移除不存在的块 = 原样返回（无异常）', () => {
     const base = '随便一段笔记\n\n第二行\n';
     expect(removeQaBlock(base, 'not-exist')).toBe(base);
+  });
+});
+
+describe('mergeCourseIntoNote：一门课只保留一份笔记', () => {
+  it('保留追问小节，课程正文替换到前面', () => {
+    const existing = [
+      '# 旧标题',
+      '',
+      '旧的课程正文',
+      '',
+      '## 学习问答',
+      '',
+      '### 00:10 · 问题一',
+      '',
+      '答案一',
+    ].join('\n');
+    const merged = mergeCourseIntoNote(existing, '# 新标题\n\n新的课程正文');
+    expect(merged).toContain('# 新标题');
+    expect(merged).not.toContain('旧的课程正文');
+    expect(merged).toContain('## 学习问答');
+    expect(merged).toContain('答案一');
+  });
+
+  it('没有追问小节时整份替换', () => {
+    const merged = mergeCourseIntoNote('# 旧\n\n正文', '# 新\n\n正文2');
+    expect(merged).toBe('# 新\n\n正文2\n');
   });
 });

@@ -43,6 +43,9 @@ import {
   getPrefs,
   listNotesByVideo,
   createNote,
+  loadAnalysisChunks,
+  saveAnalysisChunk,
+  clearAnalysisChunks,
   saveNote,
   saveNoteCAS,
   NoteRevConflict,
@@ -91,7 +94,12 @@ import {
   type ChatTopic,
   type ChatTurn,
 } from '../lib/chat';
-import { summarize } from '../lib/summarize';
+import {
+  summarize,
+  isNoteStyle,
+  chunkSignature,
+  type NoteStyle,
+} from '../lib/summarize';
 import {
   ANALYZE_PORT,
   CHAT_PORT,
@@ -305,7 +313,10 @@ async function resolveTargetNote(
     const n = await getNote(session.targetNoteId);
     if (n) return n;
   }
-  const hit = (await listNotesByVideo(session.bvid)).find((n) => n.cid === session.cid);
+  // 每门课只对应一份笔记：优先 AI/混合笔记，手动笔记不抢占
+  const hit = (await listNotesByVideo(session.bvid)).find(
+    (n) => n.cid === session.cid && n.source !== 'manual',
+  );
   if (hit) {
     await updateSession(session.id, { targetNoteId: hit.id });
     return hit;
@@ -443,20 +454,14 @@ async function handleChatAsk(
       pageUrl: `https://www.bilibili.com/video/${ctx.bvid}${ctx.p > 1 ? `?p=${ctx.p}` : ''}`,
     };
 
-    // 2. 会话 + 话题（连续追问沿用原话题与原始锚点；updateAnchor 重置到当前进度）
+    // 2. 会话 + 话题（连续追问沿用原话题与原始锚点；锚点由面板单独更新）
     const session = await getOrCreateSession(ctx.bvid, ctx.cid);
     let topic: ChatTopic | undefined;
     if (msg.topicId) {
       const found = await getTopic(msg.topicId);
       // P1.2：只接受属于当前会话的话题 —— 陈旧/跨课程的 topicId 一律忽略并新建，
       // 自动纠正，绝不让轮次落到别的话题里
-      if (found && found.sessionId === session.id) {
-        topic = found;
-        if (msg.updateAnchor) {
-          await updateTopic(topic.id, { anchorTime: snapshot.playbackTime });
-          topic = { ...topic, anchorTime: snapshot.playbackTime };
-        }
-      }
+      if (found && found.sessionId === session.id) topic = found;
     }
     if (!topic) {
       topic = await createTopic({
@@ -488,7 +493,8 @@ async function handleChatAsk(
         /* 无字幕：按 none 完整度降级（§5.1） */
       }
     }
-    const analysis = (await getLatestSummary(ctx.bvid, ctx.cid))?.result ?? null;
+    const analysis =
+      (await getLatestSummary(ctx.bvid, ctx.cid, msg.style))?.result ?? null;
     const noteForCtx =
       (session.targetNoteId ? await getNote(session.targetNoteId) : undefined) ??
       (await listNotesByVideo(ctx.bvid)).find((n) => n.cid === ctx.cid);
@@ -670,6 +676,431 @@ async function handleChatAsk(
   }
 }
 
+// ---------- 分析任务注册表（所有权在后台，与端口解耦） ----------
+
+interface AnalysisJob {
+  key: string;
+  bvid: string;
+  p: number;
+  style: string;
+  raw: Extract<AnalyzePortMsg, { type: 'analyze' }>;
+  abort: AbortController;
+  /** 订阅者：面板端口；关闭面板只是退订，任务继续跑 */
+  subscribers: Set<Browser.runtime.Port>;
+  keepAlive: ReturnType<typeof setInterval>;
+  /** 最近一次进度事件：新订阅者接管时补发，用于恢复进度条 */
+  lastEvent: AnalyzePortEvent | null;
+  /** 已真正开跑（false = 排队中） */
+  running: boolean;
+}
+
+const analysisJobs = new Map<string, AnalysisJob>();
+
+/** 任务记录（chrome.storage.session）：SW 被杀后下次启动据此自动续跑；
+ *  浏览器重启后 session 清空，不产生幽灵任务 */
+const JOB_RECORDS_KEY = 'bilinoteAnalysisJobRecords';
+
+interface JobRecord {
+  key: string;
+  bvid: string;
+  p: number;
+  style: string;
+  transcribe?: boolean;
+  startedAt: number;
+}
+
+async function readJobRecords(): Promise<Record<string, JobRecord>> {
+  try {
+    const got = await browser.storage.session.get(JOB_RECORDS_KEY);
+    return (got?.[JOB_RECORDS_KEY] as Record<string, JobRecord>) ?? {};
+  } catch (e) {
+    // 非扩展环境 / 测试桩没有 session storage；记录到 warn 便于确认续跑为何失效
+    console.warn('[bilinote] 读取分析任务记录失败', e);
+    return {};
+  }
+}
+
+async function writeJobRecord(rec: JobRecord): Promise<void> {
+  try {
+    const all = await readJobRecords();
+    all[rec.key] = rec;
+    await browser.storage.session.set({ [JOB_RECORDS_KEY]: all });
+  } catch (e) {
+    // 无 session storage：退化为纯内存任务，SW 被杀后无法续跑
+    console.warn('[bilinote] 写入分析任务记录失败，任务将无法跨 SW 重启续跑', e);
+  }
+}
+
+async function removeJobRecord(key: string): Promise<void> {
+  try {
+    const all = await readJobRecords();
+    if (!(key in all)) return;
+    delete all[key];
+    await browser.storage.session.set({ [JOB_RECORDS_KEY]: all });
+  } catch (e) {
+    console.warn('[bilinote] 清除分析任务记录失败', e);
+  }
+}
+/** 全局并发上限：同时在跑的 map-reduce 任务数；其余排队，先到先跑 */
+const MAX_CONCURRENT_JOBS = 2;
+let runningJobs = 0;
+const jobQueue: string[] = [];
+
+function jobKeyOf(bvid: string, p: number, style: string): string {
+  return `${bvid}:${p}:${style}`;
+}
+
+/** 端口当前订阅的任务 key；未订阅返回 null */
+function jobOfPort(port: Browser.runtime.Port): string | null {
+  for (const [key, job] of analysisJobs) if (job.subscribers.has(port)) return key;
+  return null;
+}
+
+function attachToJob(job: AnalysisJob, port: Browser.runtime.Port): void {
+  job.subscribers.add(port);
+  // 补发最近一次进度，面板重开后进度条不停留在 0
+  if (job.lastEvent) {
+    try {
+      port.postMessage(job.lastEvent);
+    } catch {
+      job.subscribers.delete(port);
+    }
+  }
+}
+
+function broadcast(job: AnalysisJob, e: AnalyzePortEvent): void {
+  job.lastEvent = e;
+  for (const sub of job.subscribers) {
+    try {
+      sub.postMessage(e);
+    } catch {
+      job.subscribers.delete(sub);
+    }
+  }
+}
+
+function cancelJob(key: string): void {
+  const job = analysisJobs.get(key);
+  if (!job) return;
+  const wasRunning = job.running;
+  if (!wasRunning) {
+    // 排队中被取消：直接从队列摘除，不必 abort
+    const idx = jobQueue.indexOf(key);
+    if (idx >= 0) jobQueue.splice(idx, 1);
+  }
+  job.running = false;
+  job.abort.abort();
+  clearInterval(job.keepAlive);
+  analysisJobs.delete(key);
+  void removeJobRecord(key);
+  // 取消不依赖 finally：abort 不保证异步体立刻结束，槽位必须当场释放
+  if (wasRunning) {
+    runningJobs = Math.max(0, runningJobs - 1);
+    pumpJobQueue();
+  }
+  for (const sub of job.subscribers) {
+    try {
+      sub.postMessage({ type: 'error', message: '已取消', bvid: job.bvid, cid: 0, p: job.p });
+    } catch {
+      /* 面板已关闭 */
+    }
+  }
+}
+
+function startJob(
+  port: Browser.runtime.Port | null,
+  raw: Extract<AnalyzePortMsg, { type: 'analyze' }>,
+  key: string,
+  style: string,
+  requestedP: number,
+): void {
+  const job: AnalysisJob = {
+    key,
+    bvid: raw.bvid,
+    p: requestedP,
+    style,
+    raw,
+    abort: new AbortController(),
+    subscribers: new Set(port ? [port] : []),
+    // MV3 SW 保活：任务存活期间持续触活，不随端口断开而停止
+    keepAlive: setInterval(() => {
+      void browser.runtime.getPlatformInfo().catch(() => {});
+    }, 20000),
+    lastEvent: null,
+    running: false,
+  };
+  analysisJobs.set(key, job);
+  void writeJobRecord({
+    key,
+    bvid: raw.bvid,
+    p: requestedP,
+    style,
+    ...(raw.transcribe ? { transcribe: true } : {}),
+    startedAt: Date.now(),
+  });
+
+  if (runningJobs >= MAX_CONCURRENT_JOBS) {
+    jobQueue.push(key);
+    broadcast(job, {
+      type: 'queued',
+      position: jobQueue.length,
+      bvid: raw.bvid,
+      cid: 0,
+      p: requestedP,
+    });
+    return;
+  }
+  launchJob(job);
+}
+
+/** 队列推进：有槽位就按先来先跑启动下一个 */
+function pumpJobQueue(): void {
+  while (runningJobs < MAX_CONCURRENT_JOBS && jobQueue.length > 0) {
+    const nextKey = jobQueue.shift()!;
+    const next = analysisJobs.get(nextKey);
+    if (!next) continue;
+    launchJob(next);
+  }
+}
+
+function launchJob(job: AnalysisJob): void {
+  const { raw, key, style } = job;
+  const requestedP = job.p;
+  const signal = job.abort.signal;
+  job.running = true;
+  runningJobs++;
+
+  void (async () => {
+    // C1：终态事件全部绑定视频身份；cid=0 表示视频信息尚未解析（仅极早期错误）
+    const scope = { bvid: raw.bvid, cid: 0, p: requestedP };
+    const emitScoped = (e: AnalyzePortEvent) => broadcast(job, e);
+    try {
+      // 先解析视频身份，保证后续所有事件（含「未配置模型」错误）都带完整 scope
+      const info = await getVideoInfoCached(raw.bvid);
+      await upsertVideo({
+        bvid: info.bvid,
+        aid: info.aid,
+        title: info.title,
+        cover: info.cover,
+        owner: info.owner,
+        duration: info.duration,
+        parts: info.pages,
+      });
+      const p = Math.min(Math.max(1, requestedP), Math.max(1, info.pages.length));
+      const page = info.pages[p - 1] ?? info.pages[0];
+      if (!page) throw new Error('无法解析视频分P信息');
+      const cid = page.cid;
+      scope.bvid = info.bvid;
+      scope.cid = cid;
+      scope.p = p;
+      job.bvid = info.bvid;
+      job.p = p;
+      const duration = page.duration || info.duration;
+      const partTitle = info.pages.length > 1 ? page.part : '';
+
+      const profile = await getActiveProfile();
+      if (!profile) {
+        emitScoped({
+          type: 'error',
+          message: '尚未配置模型：请先在扩展设置页添加模型服务（baseURL + API Key）',
+          ...scope,
+        });
+        return;
+      }
+      // C5：缓存键绑定完整模型身份（名称/模型@服务地址）；风格是独立维度
+      const modelId = `${profile.name}/${profile.defaultModel}@${profile.baseURL}`;
+
+      if (!raw.force) {
+        const cached = await getCachedSummary(raw.bvid, cid, modelId, style as NoteStyle);
+        if (cached) {
+          const sub = await getCachedSubtitle(raw.bvid, cid);
+          emitScoped({
+            type: 'done-cached',
+            result: cached.result,
+            subtitleSource: sub?.source,
+            ...scope,
+          });
+          return;
+        }
+      }
+
+      // 字幕（缓存优先，24h）
+      const cachedSub = await getCachedSubtitle(raw.bvid, cid);
+      let cues = cachedSub?.cues;
+      let subtitleSource: SubtitleSource | undefined = cachedSub?.source;
+      if (!cues) {
+        const sub = await getSubtitleCues(raw.bvid, cid, { aid: info.aid });
+        if (!sub || sub.cues.length === 0) {
+          if (!raw.transcribe) {
+            emitScoped({ type: 'no-subtitle', ...scope });
+            return;
+          }
+          // ---- 语音转写（Beta）：拉音轨 → 上传转写 → 存为字幕缓存，随后走正常分析 ----
+          const stt = await getSttConfig();
+          if (!stt || !isSttConfig(stt.baseURL, stt.apiKey, stt.model)) {
+            emitScoped({
+              type: 'error',
+              message: '请先在设置页配置语音转写服务（支持 Groq 等 OpenAI 兼容端点）',
+              ...scope,
+            });
+            return;
+          }
+          const emitStage = (stage: TranscribeStage, percent?: number) =>
+            emitScoped({
+              type: 'transcribe-stage',
+              stage,
+              ...(percent !== undefined ? { percent } : {}),
+              ...scope,
+            });
+          emitStage('download', 0);
+          const track = await getAudioTrack(raw.bvid, cid, { duration });
+          // 估算体积超限：下载前就拒绝，避免白拉几十 MB（Phase 1 仅单文件 ≤25MB）
+          if (track.sizeMB * 1024 * 1024 > MAX_STT_FILE_BYTES) {
+            throw new SttError('file_too_large', `约 ${track.sizeMB.toFixed(1)}MB（估算）`);
+          }
+          const audio = await downloadAudio(track.url, {
+            signal,
+            onProgress: (percent) => emitStage('download', percent),
+          });
+          emitStage('stt');
+          const { cues: sttCues, text } = await transcribeAudio({
+            baseURL: stt.baseURL,
+            apiKey: stt.apiKey,
+            model: stt.model,
+            bytes: audio.bytes,
+            filename: track.mimeType === 'video/mp4' ? 'audio.mp4' : 'audio.m4a',
+            mimeType: track.mimeType,
+            signal,
+          });
+          const finalCues =
+            sttCues.length > 0
+              ? sttCues
+              : text
+                ? // 端点只回整段文本（无 segments）：降级为覆盖全片的单条 cue
+                  [{ start: 0, end: duration, text }]
+                : [];
+          if (finalCues.length === 0) {
+            throw new SttError('bad_response', '转写结果为空（音频可能无声或格式不受支持）');
+          }
+          emitStage('saving');
+          // 写缓存后再分析：下次运行直接命中字幕缓存，不再消耗转写额度
+          await saveSubtitle({
+            bvid: raw.bvid,
+            cid,
+            lang: 'stt',
+            source: 'stt',
+            cues: finalCues,
+            fetchedAt: Date.now(),
+          });
+          cues = finalCues;
+          subtitleSource = 'stt';
+        } else {
+          await saveSubtitle({
+            bvid: raw.bvid,
+            cid,
+            lang: sub.track.lan,
+            source: sub.track.isAi ? 'ai' : 'human',
+            cues: sub.cues,
+            fetchedAt: Date.now(),
+          });
+          cues = sub.cues;
+          subtitleSource = sub.track.isAi ? 'ai' : 'human';
+        }
+      }
+
+      const prefs = await getPrefs();
+
+      // 可选：弹幕高光作为辅助上下文（F-02，默认关；失败不影响主流程）
+      let danmaku: { t: number; text: string }[] | undefined;
+      if (prefs.includeDanmaku) {
+        try {
+          const dm = await getDanmakuSample(cid);
+          if (dm.samples.length > 0) danmaku = dm.samples.slice(0, 50);
+        } catch {
+          /* 弹幕拉取失败不阻塞分析 */
+        }
+      }
+
+      // 断点续跑：SW 被杀后重跑只补没做完的分段
+      const signature = chunkSignature(cues, duration, prefs.contextBudget, modelId, style);
+      const resumeSummaries = raw.force
+        ? new Map<number, string>()
+        : await loadAnalysisChunks(raw.bvid, cid, signature);
+      if (resumeSummaries.size > 0) {
+        emitScoped({
+          type: 'chunk-done',
+          index: 0,
+          total: 1,
+          preview: `断点恢复：已有 ${resumeSummaries.size} 个分段结果`,
+          ...scope,
+        });
+      }
+
+      const result = await summarize({
+        cues,
+        duration,
+        videoTitle: info.title,
+        partTitle,
+        llm: {
+          baseURL: profile.baseURL,
+          apiKey: profile.apiKey,
+          model: profile.defaultModel,
+        },
+        contextBudget: prefs.contextBudget,
+        danmaku,
+        style: style as NoteStyle,
+        ...(raw.force ? {} : { resume: { signature, summaries: resumeSummaries } }),
+        onChunkSummary: (index, summary, sig) => {
+          void saveAnalysisChunk({
+            bvid: raw.bvid,
+            cid,
+            signature: sig,
+            index,
+            summary,
+            createdAt: Date.now(),
+          });
+        },
+        signal,
+        onProgress: (e) => {
+          // P1.8：done 不直接透传 —— 先落缓存，成功后才由下方发出（失败则报 error）
+          if (e.type === 'done') return;
+          emitScoped({ ...e, ...scope });
+        },
+      });
+      // P1.8：先持久化再报完成；缓存写失败 → error 而不是 done
+      try {
+        await saveSummary({
+          bvid: raw.bvid,
+          cid,
+          modelId,
+          style: style as NoteStyle,
+          result,
+          createdAt: Date.now(),
+        });
+      } catch (saveErr) {
+        emitScoped({
+          type: 'error',
+          message: `分析完成，但缓存写入失败：${errorMessage(saveErr)}`,
+          ...scope,
+        });
+        return;
+      }
+      // 结果已落库：检查点可以清了
+      void clearAnalysisChunks(raw.bvid, cid);
+      emitScoped({ type: 'done', result, subtitleSource, ...scope });
+    } catch (e) {
+      emitScoped({ type: 'error', message: errorMessage(e), ...scope });
+    } finally {
+      clearInterval(job.keepAlive);
+      // 任务结束：从注册表摘除（结果已落缓存，重开面板走缓存命中）
+      if (analysisJobs.get(key) === job) analysisJobs.delete(key);
+      void removeJobRecord(key);
+      runningJobs = Math.max(0, runningJobs - 1);
+      pumpJobQueue();
+    }
+  })();
+}
+
 export default defineBackground(() => {
   // 点击工具栏图标打开侧边栏
   void browser.sidePanel
@@ -847,6 +1278,12 @@ export default defineBackground(() => {
             sendResponse({ ok: true, data: null });
             return;
           }
+          case 'getAnalysisJob': {
+            const style = isNoteStyle(msg.style) ? msg.style : 'standard';
+            const job = analysisJobs.get(jobKeyOf(msg.bvid, msg.p || 1, style));
+            sendResponse({ ok: true, data: job ? { p: job.p, style: job.style } : null });
+            return;
+          }
           case 'getPlaybackTime': {
             const t = await getPlaybackTimeSnapshot();
             sendResponse({ ok: true, data: t });
@@ -866,6 +1303,21 @@ export default defineBackground(() => {
               completeness: detectCompleteness(sub?.cues, summary?.result ?? null),
             };
             sendResponse({ ok: true, data: payload });
+            return;
+          }
+          case 'chatUpdateTopicAnchor': {
+            const topic = await getTopic(msg.topicId);
+            if (!topic) {
+              sendResponse({ ok: false, error: '话题不存在' });
+              return;
+            }
+            const seconds = await getPlaybackTimeSnapshot();
+            if (seconds === null || seconds === undefined) {
+              sendResponse({ ok: false, error: '当前不在 B站视频页，无法读取播放进度' });
+              return;
+            }
+            await updateTopic(topic.id, { anchorTime: seconds });
+            sendResponse({ ok: true, data: { anchorTime: seconds } });
             return;
           }
           case 'chatUndo': {
@@ -910,222 +1362,69 @@ export default defineBackground(() => {
     return true; // 异步 sendResponse
   });
 
-  // ---- 分析流式端口 ----
+  // SW 重启（被杀 / 被唤醒）后：把上次未完成的任务按检查点自动续跑
+  void (async () => {
+    const recs = await readJobRecords();
+    for (const rec of Object.values(recs)) {
+      if (analysisJobs.has(rec.key)) continue;
+      const raw = {
+        type: 'analyze' as const,
+        bvid: rec.bvid,
+        p: rec.p,
+        style: isNoteStyle(rec.style) ? rec.style : 'standard',
+        force: false,
+        ...(rec.transcribe ? { transcribe: true } : {}),
+      };
+      startJob(null, raw, rec.key, raw.style, rec.p);
+    }
+  })();
+
+  // ---- 分析任务（后台所有权）：关面板不中止，重开面板可接管 ----
   browser.runtime.onConnect.addListener((port) => {
     if (port.name !== ANALYZE_PORT) return;
 
-    let abort: AbortController | null = null;
-    // MV3 SW 保活：长流期间定时触活
-    const keepAlive = setInterval(() => {
-      void browser.runtime.getPlatformInfo().catch(() => {});
-    }, 20000);
+    // 面板关闭 = 退订，不是取消：任务继续跑，重开面板可 attach 接管
     port.onDisconnect.addListener(() => {
-      clearInterval(keepAlive);
-      abort?.abort();
+      for (const job of analysisJobs.values()) job.subscribers.delete(port);
     });
 
     port.onMessage.addListener((raw: AnalyzePortMsg) => {
       if (raw.type === 'cancel') {
-        abort?.abort();
+        const key = jobOfPort(port);
+        if (key) cancelJob(key);
+        return;
+      }
+      if (raw.type === 'attach') {
+        const style = isNoteStyle(raw.style) ? raw.style : 'standard';
+        const job = analysisJobs.get(jobKeyOf(raw.bvid, raw.p || 1, style));
+        if (job) {
+          attachToJob(job, port);
+        } else {
+          // 竞态兜底：面板探测到有 job → 连接端口 → 发 attach 之间，任务可能已结束。
+          // 不回事件面板会卡在「正在恢复进度…」，这里显式告知无任务可接管。
+          try {
+            port.postMessage({ type: 'attach-miss', bvid: raw.bvid, cid: 0, p: raw.p || 1 });
+          } catch {
+            /* 面板已关闭 */
+          }
+        }
         return;
       }
       if (raw.type !== 'analyze') return;
 
-      abort = new AbortController();
-      const signal = abort.signal;
-
-      void (async () => {
-        // C1：终态事件全部绑定视频身份，UI 丢弃与当前页不匹配的事件；
-        // cid=0 表示视频信息尚未解析（仅极早期错误），解析成功后即修正为真实值
-        const scope = { bvid: raw.bvid, cid: 0, p: raw.p || 1 };
-        const emitScoped = (e: AnalyzePortEvent) => {
-          try {
-            port.postMessage(e);
-          } catch {
-            /* 面板已关闭 */
-          }
-        };
-        try {
-          // 先解析视频身份，保证后续所有事件（含「未配置模型」错误）都带完整 scope
-          const info = await getVideoInfoCached(raw.bvid);
-          await upsertVideo({
-            bvid: info.bvid,
-            aid: info.aid,
-            title: info.title,
-            cover: info.cover,
-            owner: info.owner,
-            duration: info.duration,
-            parts: info.pages,
-          });
-          const p = Math.min(Math.max(1, raw.p || 1), Math.max(1, info.pages.length));
-          const page = info.pages[p - 1] ?? info.pages[0];
-          if (!page) throw new Error('无法解析视频分P信息');
-          const cid = page.cid;
-          scope.bvid = info.bvid;
-          scope.cid = cid;
-          scope.p = p;
-          const duration = page.duration || info.duration;
-          const partTitle = info.pages.length > 1 ? page.part : '';
-
-          const profile = await getActiveProfile();
-          if (!profile) {
-            emitScoped({
-              type: 'error',
-              message: '尚未配置模型：请先在扩展设置页添加模型服务（baseURL + API Key）',
-              ...scope,
-            });
-            return;
-          }
-          // C5：缓存键绑定完整模型身份（名称/模型@服务地址），换服务或同名不同源不串缓存
-          const modelId = `${profile.name}/${profile.defaultModel}@${profile.baseURL}`;
-
-          if (!raw.force) {
-            const cached = await getCachedSummary(raw.bvid, cid, modelId);
-            if (cached) {
-              const sub = await getCachedSubtitle(raw.bvid, cid);
-              emitScoped({
-                type: 'done-cached',
-                result: cached.result,
-                subtitleSource: sub?.source,
-                ...scope,
-              });
-              return;
-            }
-          }
-
-          // 字幕（缓存优先，24h）
-          const cachedSub = await getCachedSubtitle(raw.bvid, cid);
-          let cues = cachedSub?.cues;
-          let subtitleSource: SubtitleSource | undefined = cachedSub?.source;
-          if (!cues) {
-            const sub = await getSubtitleCues(raw.bvid, cid, { aid: info.aid });
-            if (!sub || sub.cues.length === 0) {
-              if (!raw.transcribe) {
-                emitScoped({ type: 'no-subtitle', ...scope });
-                return;
-              }
-              // ---- 语音转写（Beta）：拉音轨 → 上传转写 → 存为字幕缓存，随后走正常分析 ----
-              const stt = await getSttConfig();
-              if (!stt || !isSttConfig(stt.baseURL, stt.apiKey, stt.model)) {
-                emitScoped({
-                  type: 'error',
-                  message:
-                    '请先在设置页配置语音转写服务（支持 Groq 等 OpenAI 兼容端点）',
-                  ...scope,
-                });
-                return;
-              }
-              const emitStage = (stage: TranscribeStage, percent?: number) =>
-                emitScoped({
-                  type: 'transcribe-stage',
-                  stage,
-                  ...(percent !== undefined ? { percent } : {}),
-                  ...scope,
-                });
-              emitStage('download', 0);
-              const track = await getAudioTrack(raw.bvid, cid, { duration });
-              // 估算体积超限：下载前就拒绝，避免白拉几十 MB（Phase 1 仅单文件 ≤25MB）
-              if (track.sizeMB * 1024 * 1024 > MAX_STT_FILE_BYTES) {
-                throw new SttError('file_too_large', `约 ${track.sizeMB.toFixed(1)}MB（估算）`);
-              }
-              const audio = await downloadAudio(track.url, {
-                signal,
-                onProgress: (percent) => emitStage('download', percent),
-              });
-              emitStage('stt');
-              const { cues: sttCues, text } = await transcribeAudio({
-                baseURL: stt.baseURL,
-                apiKey: stt.apiKey,
-                model: stt.model,
-                bytes: audio.bytes,
-                filename: track.mimeType === 'video/mp4' ? 'audio.mp4' : 'audio.m4a',
-                mimeType: track.mimeType,
-                signal,
-              });
-              const finalCues =
-                sttCues.length > 0
-                  ? sttCues
-                  : text
-                    ? // 端点只回整段文本（无 segments）：降级为覆盖全片的单条 cue
-                      [{ start: 0, end: duration, text }]
-                    : [];
-              if (finalCues.length === 0) {
-                throw new SttError('bad_response', '转写结果为空（音频可能无声或格式不受支持）');
-              }
-              emitStage('saving');
-              // 写缓存后再分析：下次运行直接命中字幕缓存，不再消耗转写额度
-              await saveSubtitle({
-                bvid: raw.bvid,
-                cid,
-                lang: 'stt',
-                source: 'stt',
-                cues: finalCues,
-                fetchedAt: Date.now(),
-              });
-              cues = finalCues;
-              subtitleSource = 'stt';
-            } else {
-              await saveSubtitle({
-                bvid: raw.bvid,
-                cid,
-                lang: sub.track.lan,
-                source: sub.track.isAi ? 'ai' : 'human',
-                cues: sub.cues,
-                fetchedAt: Date.now(),
-              });
-              cues = sub.cues;
-              subtitleSource = sub.track.isAi ? 'ai' : 'human';
-            }
-          }
-
-          const prefs = await getPrefs();
-
-          // 可选：弹幕高光作为辅助上下文（F-02，默认关；失败不影响主流程）
-          let danmaku: { t: number; text: string }[] | undefined;
-          if (prefs.includeDanmaku) {
-            try {
-              const dm = await getDanmakuSample(cid);
-              if (dm.samples.length > 0) danmaku = dm.samples.slice(0, 50);
-            } catch {
-              /* 弹幕拉取失败不阻塞分析 */
-            }
-          }
-
-          const result = await summarize({
-            cues,
-            duration,
-            videoTitle: info.title,
-            partTitle,
-            llm: {
-              baseURL: profile.baseURL,
-              apiKey: profile.apiKey,
-              model: profile.defaultModel,
-            },
-            contextBudget: prefs.contextBudget,
-            danmaku,
-            signal,
-            onProgress: (e) => {
-              // P1.8：done 不直接透传 —— 先落缓存，成功后才由下方发出（失败则报 error）
-              if (e.type === 'done') return;
-              emitScoped({ ...e, ...scope });
-            },
-          });
-          // P1.8：先持久化再报完成；缓存写失败 → error 而不是 done
-          try {
-            await saveSummary({ bvid: raw.bvid, cid, modelId, result, createdAt: Date.now() });
-          } catch (saveErr) {
-            emitScoped({
-              type: 'error',
-              message: `分析完成，但缓存写入失败：${errorMessage(saveErr)}`,
-              ...scope,
-            });
-            return;
-          }
-          emitScoped({ type: 'done', result, subtitleSource, ...scope });
-        } catch (e) {
-          emitScoped({ type: 'error', message: errorMessage(e), ...scope });
+      const style = isNoteStyle(raw.style) ? raw.style : 'standard';
+      const p = raw.p || 1;
+      const key = jobKeyOf(raw.bvid, p, style);
+      const existing = analysisJobs.get(key);
+      if (existing) {
+        if (!raw.force) {
+          // 同参数重复点：不重启，直接接管已在跑的任务
+          attachToJob(existing, port);
+          return;
         }
-      })();
+        cancelJob(key);
+      }
+      startJob(port, raw, key, style, p);
     });
   });
 

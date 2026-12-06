@@ -1,8 +1,9 @@
 /**
  * ima OpenAPI 知识库连接器（Beta）。
  *
- * 官方 API 当前提供：Markdown 笔记新建、追加、读取，以及把笔记加入知识库；
- * 没有整篇覆盖接口。因此同步采用 append-only 保护：externalId 保存上次完整内容的
+ * 官方 API 当前提供：Markdown 笔记新建（import_doc，返回 note_id）、追加
+ * （append_doc，按 note_id 定位），以及把笔记加入知识库（add_knowledge，note_info.content_id
+ * 传 note_id）；没有整篇覆盖接口。上游字段曾用 doc_id，两处解析都兼容。因此同步采用 append-only 保护：externalId 保存上次完整内容的
  * 长度 + SHA-256，只有新内容以前次内容为前缀时才追加差量；历史内容被改写时拒绝
  * 同步，避免重复建文档或把整篇内容再次追加。
  *
@@ -33,11 +34,14 @@ interface ImaConfig {
   knowledgeBaseName: string;
 }
 
+/** 上游信封：老版 retcode/errmsg，现版 code/msg（请求 id 随响应返回，便于排障） */
 interface ImaEnvelope<T> {
   retcode?: number;
   code?: number;
   errmsg?: string;
+  msg?: string;
   message?: string;
+  request_id?: string;
   data?: T;
 }
 
@@ -66,7 +70,7 @@ export class ImaError extends Error {
       case 'config':
         return this.message;
       case 'auth':
-        return 'ima OpenAPI 鉴权失败，请检查 Client ID 与 API Key 是否有效';
+        return `ima OpenAPI 鉴权失败（HTTP ${this.status ?? 401}）：请确认 Client ID / API Key 由 ima「设置 → 开放接口」生成且未停用，并已授权所选知识库；服务端消息：${this.message}`;
       case 'connect':
         return `无法连接 ima OpenAPI：${this.message}`;
       case 'http':
@@ -162,7 +166,8 @@ function createImaRequester(config: Pick<ImaConfig, 'clientId' | 'apiKey'>, deps
     }
 
     if (response.status === 401 || response.status === 403) {
-      throw new ImaError('auth', `HTTP ${response.status}`, response.status);
+      const detail = await response.text().catch(() => '');
+      throw new ImaError('auth', detail.slice(0, 300) || `HTTP ${response.status}`, response.status);
     }
     if (!response.ok) {
       throw new ImaError('http', response.statusText || '请求失败', response.status);
@@ -176,10 +181,11 @@ function createImaRequester(config: Pick<ImaConfig, 'clientId' | 'apiKey'>, deps
     }
     const code = envelope.retcode ?? envelope.code;
     if (typeof code !== 'number') {
-      throw new ImaError('protocol', '缺少 retcode');
+      throw new ImaError('protocol', '缺少 code / retcode');
     }
     if (code !== 0) {
-      const message = envelope.errmsg || envelope.message || `retcode=${code}`;
+      const base = envelope.errmsg || envelope.msg || envelope.message || `code=${code}`;
+      const message = envelope.request_id ? `${base}（request_id: ${envelope.request_id}）` : base;
       throw new ImaError(isAuthCode(code) ? 'auth' : 'api', message);
     }
     if (envelope.data === undefined) {
@@ -264,12 +270,23 @@ export function createImaConnector(
       const existing = input.externalId ? parseExternalRef(input.externalId) : null;
       // 用户修改了 profile 的目标知识库：在新目标创建新笔记，旧目标内容保持不动。
       if (!existing || existing.knowledgeBaseId !== config.knowledgeBaseId) {
-        const imported = await request<{ doc_id?: unknown }>('/openapi/note/v1/import_doc', {
-          content_format: 1,
-          content: input.contentMd,
-        });
-        const docId = typeof imported.doc_id === 'string' ? imported.doc_id : '';
-        if (!docId) throw new ImaError('protocol', 'import_doc 未返回 doc_id');
+        // import_doc 现在返回 note_id（旧文档写 doc_id），两者都收，避免上游再次改名时整条链路断掉。
+        const imported = await request<{ note_id?: unknown; doc_id?: unknown }>(
+          '/openapi/note/v1/import_doc',
+          { content_format: 1, content: input.contentMd },
+        );
+        const docId =
+          typeof imported.note_id === 'string'
+            ? imported.note_id
+            : typeof imported.doc_id === 'string'
+              ? imported.doc_id
+              : '';
+        if (!docId) {
+          throw new ImaError(
+            'protocol',
+            `import_doc 未返回 note_id：${JSON.stringify(imported).slice(0, 200)}`,
+          );
+        }
 
         const title = input.courseTitle + (input.partLabel ? ` · ${input.partLabel}` : '');
         await request('/openapi/wiki/v1/add_knowledge', {
@@ -298,7 +315,7 @@ export function createImaConnector(
       const delta = input.contentMd.slice(existing.contentLength);
       if (delta) {
         await request('/openapi/note/v1/append_doc', {
-          doc_id: existing.docId,
+          note_id: existing.docId,
           content_format: 1,
           content: delta,
         });

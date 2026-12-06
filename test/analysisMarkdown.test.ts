@@ -87,3 +87,52 @@ describe('analysisToMarkdown 拓展知识 / 注意事项', () => {
     expect(md).toContain('模型原文输出');
   });
 });
+
+describe('analysisToMarkdown 可视化块导出安全', () => {
+  it('表格单元格转义竖线与换行，行不被拆列', () => {
+    const md = analysisToMarkdown({
+      outline: [],
+      sections: [
+        {
+          title: 'S',
+          start: 0,
+          end: 60,
+          points: [],
+          blocks: [
+            {
+              type: 'table',
+              headers: ['方案', '说明'],
+              rows: [['A|B', '第一行\n第二行']],
+            },
+          ],
+        },
+      ],
+      keyPoints: [],
+      extensions: [],
+      caveats: [],
+    });
+    expect(md).toContain('A\\|B');
+    expect(md).not.toContain('A|B');
+    expect(md).toContain('第一行 第二行');
+  });
+
+  it('代码块含三反引号时使用更长围栏，不提前闭合', () => {
+    const md = analysisToMarkdown({
+      outline: [],
+      sections: [
+        {
+          title: 'S',
+          start: 0,
+          end: 60,
+          points: [],
+          blocks: [{ type: 'code', lang: 'md', body: '```js\nconst a=1\n```' }],
+        },
+      ],
+      keyPoints: [],
+      extensions: [],
+      caveats: [],
+    });
+    expect(md).toContain('````md');
+    expect(md).toContain('````');
+  });
+});

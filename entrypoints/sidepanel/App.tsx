@@ -17,6 +17,7 @@ import {
 import {
   CircleCheckBigIcon,
   ClapperboardIcon,
+  CheckIcon,
   CloudUploadIcon,
   FileTextIcon,
   GraduationCapIcon,
@@ -35,10 +36,17 @@ import { formatTimestamp } from '../../lib/types';
 import {
   createNote,
   deleteNote,
+  deleteSummaryCache,
+  getCachedSummaryByStyle,
   getNote,
+  getPrefs,
+  listAllNotes,
+  listCourseLibrary,
   listNotesByVideo,
   NoteRevConflict,
   saveNoteCAS,
+  setPrefs,
+  type LibraryCourse,
   type NoteRow,
   type NotionMappingRow,
   type SubtitleSource,
@@ -50,13 +58,18 @@ import {
   type VideoContextInfo,
 } from '../../lib/messages';
 import type { Completeness } from '../../lib/chat';
+import { hasQaSection, mergeCourseIntoNote } from '../../lib/chat';
 import {
   analysisToMarkdown,
   canSaveAnalysisToVideo,
-  isStaleAnalyzeEvent,
+  NOTE_STYLES,
+  noteStyleLabel,
   type AnalysisResult,
+  type NoteStyle,
   type VideoIdentity,
 } from '../../lib/summarize';
+import VisualBlocks from '../../components/VisualBlocks';
+import RichText from '../../components/RichText';
 
 type Status =
   | 'loading'
@@ -115,18 +128,53 @@ function syncBadge(
   }
 }
 
+/** 去掉笔记的元信息引用块（> 开头的行），用于判断内容是否被手动改过 */
+function stripMetaHeader(md: string): string {
+  return md
+    .split('\n')
+    .filter((line) => !line.startsWith('>'))
+    .join('\n')
+    .trim();
+}
+
+/** 单个视频（bvid+cid+风格）的分析视图状态：每个视频各存一份，互不覆盖 */
+interface AnalysisView {
+  status: Exclude<Status, 'loading' | 'no-video'>;
+  result: AnalysisResult | null;
+  resultId: VideoIdentity | null;
+  cached: boolean;
+  cachedModel: string;
+  subtitleSource: SubtitleSource | null;
+  error: string;
+  progress: ProgressState;
+}
+
+const EMPTY_VIEW: AnalysisView = {
+  status: 'ready',
+  result: null,
+  resultId: null,
+  cached: false,
+  cachedModel: '',
+  subtitleSource: null,
+  error: '',
+  progress: { text: '', streamText: '', pct: 0 },
+};
+
+/** 视图键：同一视频的不同风格、不同分P 各自独立 */
+function viewKeyOf(id: { bvid: string; cid: number }, style: NoteStyle): string {
+  return `${id.bvid}:${id.cid}:${style}`;
+}
+
 export default function App() {
-  const [status, setStatus] = useState<Status>('loading');
   const [ctx, setCtx] = useState<VideoContextInfo | null>(null);
-  const [result, setResult] = useState<AnalysisResult | null>(null);
-  /** 结果绑定的视频身份（C1）：done/done-cached 事件携带，缺省回退到发起分析时的上下文 */
-  const [resultId, setResultId] = useState<VideoIdentity | null>(null);
-  const [cached, setCached] = useState(false);
-  /** 本次结果所用字幕来源（done/done-cached 携带；'stt' 时展示「字幕为 AI 转写」徽章） */
-  const [subtitleSource, setSubtitleSource] = useState<SubtitleSource | null>(null);
-  const [error, setError] = useState('');
-  const [progress, setProgress] = useState<ProgressState>({ text: '', streamText: '', pct: 0 });
-  const portRef = useRef<Browser.runtime.Port | null>(null);
+  /** 首次 getVideoContext 返回后置 true：区分「还没探测」与「确认无视频页」 */
+  const [ctxProbed, setCtxProbed] = useState(false);
+  /** 分析视图按视频隔离：切走视频不会把 A 的「正在解析」显示在 B 上，A 可继续后台跑 */
+  const [views, setViews] = useState<Record<string, AnalysisView>>({});
+  /** 视图镜像：端口断开回调里判断「是否仍在 analyzing」用 */
+  const viewsRef = useRef<Record<string, AnalysisView>>({});
+  viewsRef.current = views;
+  const portsRef = useRef(new Map<string, Browser.runtime.Port>());
   const ctxRef = useRef<VideoContextInfo | null>(null);
   ctxRef.current = ctx;
 
@@ -141,6 +189,62 @@ export default function App() {
   const [syncBusy, setSyncBusy] = useState(false);
   /** 笔记区内联提示（身份守卫拦截 / CAS 冲突刷新） */
   const [noteNotice, setNoteNotice] = useState('');
+  /** 存笔记成功后的轻提示（含「查看笔记」入口） */
+  const [saveToast, setSaveToast] = useState<{
+    text: string;
+    noteId?: number;
+    tone?: 'success' | 'error';
+  } | null>(null);
+  const saveToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (saveToastTimer.current) clearTimeout(saveToastTimer.current);
+    },
+    [],
+  );
+
+  // ---- 笔记风格 / 内容字号 / 课程库（跨域只读） ----
+  const [style, setStyle] = useState<NoteStyle>('standard');
+  const [contentScale, setContentScale] = useState(13);
+  const [library, setLibrary] = useState<LibraryCourse[] | null>(null);
+  const [viewing, setViewing] = useState<{
+    course: LibraryCourse;
+    result: AnalysisResult | null;
+    style: NoteStyle;
+    notes: NoteRow[];
+  } | null>(null);
+  const [libraryNoteId, setLibraryNoteId] = useState<number | null>(null);
+  const [allNotes, setAllNotes] = useState<NoteRow[] | null>(null);
+  const [allNoteId, setAllNoteId] = useState<number | null>(null);
+
+  // ---- 当前视频的分析视图（按 视频+分P+风格 隔离） ----
+  const currentKey = ctx && style ? viewKeyOf(ctx, style) : null;
+  const view = (currentKey && views[currentKey]) || EMPTY_VIEW;
+  const status: Status = !ctxProbed ? 'loading' : !ctx ? 'no-video' : view.status;
+  const { result, resultId, cached, cachedModel, subtitleSource, error, progress } = view;
+
+  const patchAt = useCallback(
+    (key: string | null, fn: (v: AnalysisView) => AnalysisView) => {
+      if (!key) return;
+      setViews((prev) => ({ ...prev, [key]: fn(prev[key] ?? EMPTY_VIEW) }));
+    },
+    [],
+  );
+  /** 当前视频视图的写入器；analyze 里用捕获的 key，避免切视频后写错对象 */
+  const updater = <T,>(key: string | null, field: keyof AnalysisView) =>
+    (u: T | ((prev: T) => T)) =>
+      patchAt(key, (v) => {
+        const prev = v[field] as T;
+        return { ...v, [field]: typeof u === 'function' ? (u as (p: T) => T)(prev) : u };
+      });
+  const setStatus = updater<AnalysisView['status']>(currentKey, 'status');
+  const setResult = updater<AnalysisResult | null>(currentKey, 'result');
+  const setResultId = updater<VideoIdentity | null>(currentKey, 'resultId');
+  const setCached = updater<boolean>(currentKey, 'cached');
+  const setCachedModel = updater<string>(currentKey, 'cachedModel');
+  const setSubtitleSource = updater<SubtitleSource | null>(currentKey, 'subtitleSource');
+  const setError = updater<string>(currentKey, 'error');
+  const setProgress = updater<ProgressState>(currentKey, 'progress');
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const savedDraftRef = useRef(savedDraft);
@@ -159,23 +263,11 @@ export default function App() {
       const next = (resp?.data ?? null) as VideoContextInfo | null;
       const prev = ctxRef.current;
       setCtx(next);
-      if (!next) {
-        setStatus((s) => (s === 'analyzing' ? s : 'no-video'));
-        return;
-      }
-      // 切换了视频/分P → 重置结果视图
-      if (!prev || prev.bvid !== next.bvid || prev.p !== next.p) {
-        setResult(null);
-        setResultId(null);
-        setCached(false);
-        setError('');
-        setNoteNotice('');
-        setStatus((s) => (s === 'analyzing' ? s : 'ready'));
-      } else {
-        setStatus((s) => (s === 'loading' || s === 'no-video' ? 'ready' : s));
-      }
+      setCtxProbed(true);
+      // 切视频不再动视图状态：每个视频（+分P+风格）的进度各自保活，切回即可见
+      if (prev?.bvid !== next?.bvid || prev?.cid !== next?.cid) setNoteNotice('');
     } catch {
-      setStatus((s) => (s === 'analyzing' ? s : 'no-video'));
+      setCtxProbed(true);
     }
   }, []);
 
@@ -185,64 +277,136 @@ export default function App() {
     return () => clearInterval(timer);
   }, [refreshContext]);
 
-  useEffect(() => () => portRef.current?.disconnect(), []);
-
-  const stopPort = () => {
-    portRef.current?.disconnect();
-    portRef.current = null;
-  };
-
-  const analyze = (force: boolean, transcribe = false) => {
-    const c = ctxRef.current;
-    if (!c) return;
-    stopPort();
-    setStatus('analyzing');
-    setResult(null);
-    setResultId(null);
-    setCached(false);
-    setSubtitleSource(null);
-    setError('');
-    setProgress({
-      text: transcribe ? '准备语音转写…' : '准备中…',
-      streamText: '',
-      pct: 0,
+  useEffect(() => {
+    void getPrefs().then((p) => {
+      setStyle(p.defaultStyle);
+      setContentScale(p.contentScale);
     });
+  }, []);
 
+  // 进入视频 / 切换风格：自动展示该风格最近一次缓存结果，无需再点「一键分析」。
+  // 该视频正在分析时不覆盖它的进度。
+  useEffect(() => {
+    const c = ctx;
+    if (!c) return;
+    const key = viewKeyOf(c, style);
+    let cancelled = false;
+    void (async () => {
+      const row = await getCachedSummaryByStyle(c.bvid, c.cid, style);
+      if (cancelled) return;
+      patchAt(key, (v) => {
+        if (v.status === 'analyzing') return v;
+        // 已经拿到结果（刚跑完或缓存命中）就不用重读，避免把「分析完成」误标成「缓存结果」
+        if (v.status === 'done' && v.result) return v;
+        if (row) {
+          return {
+            ...v,
+            status: 'done',
+            result: row.result,
+            resultId: { bvid: c.bvid, cid: c.cid, p: c.p },
+            cached: true,
+            cachedModel: row.modelId,
+          };
+        }
+        return { ...v, status: 'ready', result: null, resultId: null, cached: false, cachedModel: '' };
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [ctx?.bvid, ctx?.cid, style, patchAt]);
+
+  useEffect(
+    () => () => {
+      for (const p of portsRef.current.values()) p.disconnect();
+      portsRef.current.clear();
+    },
+    [],
+  );
+
+  // 面板重开 / 切回该视频：后台可能仍在跑，接管进度（不重启任务）
+  useEffect(() => {
+    const c = ctx;
+    if (!c) return;
+    const key = viewKeyOf(c, style);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const resp = await browser.runtime.sendMessage({
+          type: 'getAnalysisJob',
+          bvid: c.bvid,
+          p: c.p,
+          style,
+        });
+        if (cancelled || !resp?.ok || !resp.data) return;
+        if (portsRef.current.has(key)) return;
+        patchAt(key, (v) => ({
+          ...v,
+          status: 'analyzing',
+          progress: { text: '正在恢复进度…', streamText: '', pct: 0 },
+        }));
+        const port = connectJobPort(key, c);
+        port.postMessage({ type: 'attach', bvid: c.bvid, p: c.p, style });
+      } catch {
+        /* 后台未就绪 */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在视频/风格切换时探测一次
+  }, [ctx?.bvid, ctx?.cid, style]);
+
+  /** 连接该视频的分析端口并接好事件（不发送任何指令）；分析开始时复用同一个端口 */
+  const connectJobPort = (key: string, c: VideoContextInfo) => {
+    const old = portsRef.current.get(key);
+    old?.disconnect();
     const port = browser.runtime.connect({ name: ANALYZE_PORT });
-    portRef.current = port;
+    portsRef.current.set(key, port);
+    // 写入器捕获 key：即使用户切走视频，进度也只落回发起分析的那个视频
+    const setVStatus = updater<AnalysisView['status']>(key, 'status');
+    const setVResult = updater<AnalysisResult | null>(key, 'result');
+    const setVResultId = updater<VideoIdentity | null>(key, 'resultId');
+    const setVCached = updater<boolean>(key, 'cached');
+    const setVCachedModel = updater<string>(key, 'cachedModel');
+    const setVSubtitleSource = updater<SubtitleSource | null>(key, 'subtitleSource');
+    const setVError = updater<string>(key, 'error');
+    const setVProgress = updater<ProgressState>(key, 'progress');
+    const close = () => {
+      if (portsRef.current.get(key) === port) portsRef.current.delete(key);
+      port.disconnect();
+    };
     // C1：done/done-cached 携带 {bvid, cid, p}，记入结果身份；旧后台缺省时回退到发起时的上下文
     const captureResultId = (e: AnalyzePortEvent) => {
       const id = e as { bvid?: string; cid?: number; p?: number };
-      setResultId({ bvid: id.bvid ?? c.bvid, cid: id.cid ?? c.cid, p: id.p ?? c.p });
+      setVResultId({ bvid: id.bvid ?? c.bvid, cid: id.cid ?? c.cid, p: id.p ?? c.p });
     };
     port.onMessage.addListener((e: AnalyzePortEvent) => {
-      // C1：事件身份与当前视频不匹配（切视频后旧端口的迟到事件）→ 整体丢弃；
-      // 后台已按正确 bvid 缓存，切回时会命中缓存
-      if (isStaleAnalyzeEvent(e as { bvid?: string; cid?: number }, ctxRef.current)) return;
+      // 同一视频的端口事件一律接受：视图已按视频隔离，不再需要「当前页身份」过滤
       switch (e.type) {
         case 'chunk-start':
-          setProgress((p) => ({
+          setVProgress((p) => ({
             ...p,
             text: `正在分析片段 ${e.index + 1}/${e.total}…`,
             pct: Math.min(95, Math.round((e.index / e.total) * 90)),
           }));
           break;
         case 'chunk-done':
-          setProgress((p) => ({
+          setVProgress((p) => ({
             ...p,
             text: `片段 ${e.index + 1}/${e.total} 完成：${e.preview}`,
             pct: Math.min(95, Math.round(((e.index + 1) / e.total) * 90)),
           }));
           break;
         case 'reduce-start':
-          setProgress((p) => ({ ...p, text: '正在生成课程大纲…', pct: 95 }));
+          setVProgress((p) => ({ ...p, text: '正在生成课程大纲…', pct: 95 }));
           break;
         case 'reduce-delta':
-          setProgress((p) => ({ ...p, streamText: e.text }));
+          setVProgress((p) => ({ ...p, streamText: e.text }));
           break;
         case 'transcribe-stage':
           // STT 阶段进度：download 有真实百分比；stt / saving 为不定进度（保留当前进度条）
-          setProgress((p) => ({
+          setVProgress((p) => ({
             ...p,
             text:
               e.stage === 'download'
@@ -257,52 +421,159 @@ export default function App() {
           break;
         case 'done':
           captureResultId(e);
-          setSubtitleSource(e.subtitleSource ?? null);
-          setResult(e.result);
-          setStatus('done');
-          stopPort();
+          setVSubtitleSource(e.subtitleSource ?? null);
+          setVResult(e.result);
+          setVStatus('done');
+          close();
           break;
         case 'done-cached':
           captureResultId(e);
-          setSubtitleSource(e.subtitleSource ?? null);
-          setResult(e.result);
-          setCached(true);
-          setStatus('done');
-          stopPort();
+          setVSubtitleSource(e.subtitleSource ?? null);
+          setVResult(e.result);
+          setVCached(true);
+          setVStatus('done');
+          close();
           break;
         case 'no-subtitle':
-          setStatus('no-subtitle');
-          stopPort();
+          setVStatus('no-subtitle');
+          close();
           break;
         case 'error':
-          setError(e.message);
-          setStatus('error');
-          stopPort();
+          setVError(e.message);
+          setVStatus('error');
+          close();
+          break;
+        case 'queued':
+          setVProgress((p) => ({
+            ...p,
+            text: `排队中（前面还有 ${Math.max(0, e.position - 1)} 个任务）…`,
+            pct: 0,
+          }));
+          break;
+        case 'attach-miss':
+          // 任务在 attach 前已结束：落库的缓存可能刚写入，读回来展示；没有则回到 ready
+          patchAt(key, () => ({ ...EMPTY_VIEW, status: 'ready' }));
+          void getCachedSummaryByStyle(c.bvid, c.cid, style).then((row) => {
+            if (row) {
+              patchAt(key, () => ({
+                ...EMPTY_VIEW,
+                status: 'done',
+                result: row.result,
+                resultId: { bvid: c.bvid, cid: c.cid, p: c.p },
+                cached: true,
+                cachedModel: row.modelId,
+              }));
+            }
+          });
+          close();
           break;
       }
     });
     port.onDisconnect.addListener(() => {
-      portRef.current = null;
+      if (portsRef.current.get(key) !== port) return;
+      portsRef.current.delete(key);
+      // 正常终态（done/error/取消）断开时视图已不是 analyzing，无需处理
+      if (viewsRef.current[key]?.status !== 'analyzing') return;
+
+      // 非终态断开（SW 被回收 / 崩溃）：后台可能已自动续跑，先探测再接管；
+      // 探测若干次仍无任务，才回落到 ready + 读缓存（不再卡在「正在分析」）。
+      const settle = (attempt: number): void => {
+        if (portsRef.current.has(key)) return;
+        void browser.runtime
+          .sendMessage({ type: 'getAnalysisJob', bvid: c.bvid, p: c.p, style })
+          .then((resp) => {
+            if (portsRef.current.has(key)) return;
+            if (resp?.ok && resp.data) {
+              patchAt(key, (v) => ({
+                ...v,
+                status: 'analyzing',
+                progress: { text: '正在恢复进度…', streamText: '', pct: 0 },
+              }));
+              const again = connectJobPort(key, c);
+              again.postMessage({ type: 'attach', bvid: c.bvid, p: c.p, style });
+              return;
+            }
+            if (attempt < 8) {
+              setTimeout(() => settle(attempt + 1), 800);
+              return;
+            }
+            // 后台确实没有任务：回落
+            patchAt(key, (v) => ({ ...EMPTY_VIEW, status: 'ready' }));
+            void getCachedSummaryByStyle(c.bvid, c.cid, style).then((row) => {
+              if (!row) return;
+              patchAt(key, (v) =>
+                v.status === 'done' && v.result
+                  ? v
+                  : {
+                      ...EMPTY_VIEW,
+                      status: 'done',
+                      result: row.result,
+                      resultId: { bvid: c.bvid, cid: c.cid, p: c.p },
+                      cached: true,
+                      cachedModel: row.modelId,
+                    },
+              );
+            });
+          })
+          .catch(() => {
+            if (attempt < 8) setTimeout(() => settle(attempt + 1), 800);
+          });
+      };
+      settle(0);
     });
+    return port;
+  };
+
+  const analyze = (force: boolean, transcribe = false) => {
+    const c = ctxRef.current;
+    if (!c) return;
+    const key = viewKeyOf(c, style);
+    patchAt(key, () => ({
+      ...EMPTY_VIEW,
+      status: 'analyzing',
+      progress: {
+        text: transcribe ? '准备语音转写…' : '准备中…',
+        streamText: '',
+        pct: 0,
+      },
+    }));
+    const port = connectJobPort(key, c);
     port.postMessage({
       type: 'analyze',
       bvid: c.bvid,
       p: c.p,
       force,
+      style,
       ...(transcribe ? { transcribe: true } : {}),
     });
   };
 
   const cancel = () => {
-    portRef.current?.postMessage({ type: 'cancel' });
-    stopPort();
-    setStatus(ctxRef.current ? 'ready' : 'no-video');
+    if (currentKey) {
+      const port = portsRef.current.get(currentKey);
+      port?.postMessage({ type: 'cancel' });
+      port?.disconnect();
+      portsRef.current.delete(currentKey);
+    }
+    patchAt(currentKey, (v) => ({ ...v, status: 'ready', progress: EMPTY_VIEW.progress }));
+  };
+
+  /** 非视频页的跳转：新标签打开 B站并按 ?t= 定位 */
+  const openVideoAt = (course: LibraryCourse, cid: number, seconds: number) => {
+    const idx = course.parts.findIndex((x) => x.cid === cid);
+    const p = idx >= 0 ? idx + 1 : 1;
+    const t = Math.floor(seconds);
+    const url = `https://www.bilibili.com/video/${course.bvid}?${p > 1 ? `p=${p}&` : ''}t=${t}`;
+    void browser.tabs.create({ url });
   };
 
   const seek = (seconds: number) => {
-    void browser.runtime
-      .sendMessage({ type: 'seek', seconds, p: ctxRef.current?.p })
-      .catch(() => {});
+    const c = ctxRef.current;
+    if (c) {
+      void browser.runtime.sendMessage({ type: 'seek', seconds, p: c.p }).catch(() => {});
+      return;
+    }
+    if (viewing) openVideoAt(viewing.course, viewing.course.latestCid, seconds);
   };
 
   const openOptions = () => void browser.runtime.openOptionsPage();
@@ -378,6 +649,18 @@ export default function App() {
 
   // ---- 四 Tab + AI Chat 状态 ----
   const [activeTab, setActiveTab] = useState<TabKey>('course');
+
+  // 无视频上下文：进入课程库（只读）；笔记 Tab 拉全量笔记
+  useEffect(() => {
+    if (ctx) {
+      setLibrary(null);
+      setViewing(null);
+      setAllNotes(null);
+      return;
+    }
+    void listCourseLibrary().then(setLibrary);
+    if (activeTab === 'notes') void listAllNotes().then(setAllNotes);
+  }, [ctx?.bvid, ctx?.cid, activeTab]);
   const [chatState, setChatState] = useState<ChatStatePayload | null>(null);
   const [playbackTime, setPlaybackTime] = useState(0);
 
@@ -505,59 +788,239 @@ export default function App() {
   const selectNote = async (note: NoteRow) => {
     if (note.id === activeNoteId) return;
     await flushDraft();
-    setActiveNoteId(note.id ?? null);
-    noteRevRef.current = note.rev ?? 1;
-    setDraft(note.contentMd);
-    setSavedDraft(note.contentMd);
+    // 折叠/切换期间后台可能追加了问答：以库里最新内容为准，列表行可能是旧快照
+    const fresh = note.id ? await getNote(note.id) : undefined;
+    const src = fresh ?? note;
+    setActiveNoteId(src.id ?? null);
+    noteRevRef.current = src.rev ?? 1;
+    setDraft(src.contentMd);
+    setSavedDraft(src.contentMd);
     setPreview(false);
     setSyncInfo(null);
     setNoteNotice('');
   };
 
-  /** 分析完成 → 存为笔记（标题 = 视频标题 + 分P，内容 = 元信息头 + 大纲 + 分段总结等） */
+  /**
+   * 分析完成 → 存为笔记（标题 = 视频标题 + 分P）。
+   * 同一风格下内容未被手动改过 → 原地更新；改过则另存新笔记（不覆盖用户改动）。
+   */
   const saveAsNote = async () => {
     const c = ctxRef.current;
     const r = result;
     if (!c || !r) return;
-    // 身份守卫（C1）：结果属于上一个视频时禁止写入当前视频笔记
     if (!canSaveAnalysisToVideo(resultId, c)) {
       setNoteNotice('该结果来自上一个视频，已切换，无法保存到当前视频笔记');
+      setSaveToast({ text: '该结果来自上一个视频，无法保存', tone: 'error' });
       return;
     }
     setNoteNotice('');
     await flushDraft();
     const part =
       c.pages.length > 1 && c.pages[c.p - 1] ? ` · P${c.p} ${c.pages[c.p - 1].part}` : '';
-    const note = await createNote({
-      bvid: c.bvid,
-      cid: c.cid,
-      title: `${c.title}${part}`,
-      contentMd: analysisToMarkdown(r, {
-        videoTitle: c.title,
-        partLabel:
-          c.pages.length > 1 ? `P${c.p} ${c.pages[c.p - 1]?.part ?? ''}` : undefined,
-        owner: c.owner,
-        url: `https://www.bilibili.com/video/${c.bvid}${c.p > 1 ? `?p=${c.p}` : ''}`,
-        generatedAt: new Date(),
-      }),
-      source: 'ai',
+    const courseMd = analysisToMarkdown(r, {
+      videoTitle: c.title,
+      partLabel:
+        c.pages.length > 1 ? `P${c.p} ${c.pages[c.p - 1]?.part ?? ''}` : undefined,
+      owner: c.owner,
+      url: `https://www.bilibili.com/video/${c.bvid}${c.p > 1 ? `?p=${c.p}` : ''}`,
+      generatedAt: new Date(),
     });
+    const blocks = r.sections.flatMap((sec) => sec.blocks ?? []);
+    const title = `${c.title}${part}`;
+    // 每门课唯一一份笔记：已存在（AI 或 追问自动创建）就合并，换风格是替换课程正文、保留追问
+    const existing = notes.find((n) => n.cid === c.cid && n.source !== 'manual');
+    let noteId: number | undefined;
+    let noteRev = 1;
+    let finalMd = courseMd;
+    let mergedIntoExisting = false;
+    let keptQa = false;
+    if (existing?.id) {
+      keptQa = hasQaSection(existing.contentMd);
+      finalMd = mergeCourseIntoNote(existing.contentMd, courseMd);
+      try {
+        const saved = await saveNoteCAS(
+          existing.id,
+          { contentMd: finalMd, blocks, style, title },
+          existing.rev ?? 1,
+        );
+        noteId = saved.id;
+        noteRev = saved.rev;
+        mergedIntoExisting = true;
+      } catch (e) {
+        if (!(e instanceof NoteRevConflict)) {
+          setNoteNotice(`保存笔记失败：${(e as Error).message}`);
+          setSaveToast({ text: `保存笔记失败：${(e as Error).message}`, tone: 'error' });
+          return;
+        }
+        // 冲突：按最新行重放一次合并
+        try {
+          const latest = await getNote(existing.id);
+          keptQa = hasQaSection(latest?.contentMd ?? existing.contentMd);
+          finalMd = mergeCourseIntoNote(latest?.contentMd ?? existing.contentMd, courseMd);
+          const saved = await saveNoteCAS(
+            existing.id,
+            { contentMd: finalMd, blocks, style, title },
+            latest?.rev ?? (existing.rev ?? 1),
+          );
+          noteId = saved.id;
+          noteRev = saved.rev;
+          mergedIntoExisting = true;
+        } catch (e2) {
+          setNoteNotice(`保存笔记失败：${(e2 as Error).message}`);
+          setSaveToast({ text: `保存笔记失败：${(e2 as Error).message}`, tone: 'error' });
+          return;
+        }
+      }
+    } else {
+      const created = await createNote({
+        bvid: c.bvid,
+        cid: c.cid,
+        title,
+        contentMd: courseMd,
+        source: 'ai',
+        style,
+        blocks,
+      });
+      noteId = created.id;
+      noteRev = created.rev ?? 1;
+    }
     await loadNotes(c.bvid);
-    setActiveNoteId(note.id ?? null);
-    noteRevRef.current = note.rev ?? 1;
-    setDraft(note.contentMd);
-    setSavedDraft(note.contentMd);
+    setActiveNoteId(noteId ?? null);
+    noteRevRef.current = noteRev;
+    setDraft(finalMd);
+    setSavedDraft(finalMd);
     setPreview(true);
     setSyncInfo(null);
-    void browser.runtime
-      .sendMessage({ type: 'noteSaved', noteId: note.id })
-      .catch(() => {});
-    if (note.id) void refreshSyncInfo(note.id);
+    void browser.runtime.sendMessage({ type: 'noteSaved', noteId }).catch(() => {});
+    if (noteId) void refreshSyncInfo(noteId);
+    setSaveToast({
+      text: mergedIntoExisting
+        ? keptQa
+          ? '已更新到已有笔记（含追问）'
+          : '已更新到已有笔记'
+        : '已新建笔记',
+      noteId,
+    });
+    if (saveToastTimer.current) clearTimeout(saveToastTimer.current);
+    saveToastTimer.current = setTimeout(() => setSaveToast(null), 3500);
+  };
+
+  // ---- 风格 / 字号 / 课程库操作 ----
+
+  const switchStyle = (next: NoteStyle) => {
+    setStyle(next);
+    void setPrefs({ defaultStyle: next });
+  };
+
+  const SCALES = [12, 13, 14, 16, 18];
+  const scaleIdx = Math.max(0, SCALES.indexOf(contentScale));
+  const changeScale = (delta: number) => {
+    const next = SCALES[Math.min(SCALES.length - 1, Math.max(0, scaleIdx + delta))];
+    if (next === contentScale) return;
+    setContentScale(next);
+    void setPrefs({ contentScale: next });
+  };
+
+  const collapseNote = () => {
+    void (async () => {
+      await flushDraft();
+      const bvid = ctxRef.current?.bvid;
+      if (bvid) await loadNotes(bvid);
+      setActiveNoteId(null);
+    })();
+  };
+
+  const refreshLibrary = async () => {
+    setLibrary(await listCourseLibrary());
+  };
+
+  const openCourse = async (course: LibraryCourse) => {
+    setLibraryNoteId(null);
+    const row = await getCachedSummaryByStyle(
+      course.bvid,
+      course.latestCid,
+      course.latestStyle,
+    );
+    setViewing({
+      course,
+      result: row?.result ?? null,
+      style: course.latestStyle,
+      notes: await listNotesByVideo(course.bvid),
+    });
+  };
+
+  const switchViewingStyle = async (course: LibraryCourse, next: NoteStyle) => {
+    const row = await getCachedSummaryByStyle(course.bvid, course.latestCid, next);
+    setViewing((v) => (v ? { ...v, style: next, result: row?.result ?? null } : v));
+  };
+
+  /** 非视频页里按笔记/课程定位播放位置 */
+  const openAt = (bvid: string, cid: number, seconds: number) => {
+    const course =
+      library?.find((c) => c.bvid === bvid) ?? (viewing?.course.bvid === bvid ? viewing.course : null);
+    if (course) {
+      openVideoAt(course, cid, seconds);
+      return;
+    }
+    void browser.tabs.create({
+      url: `https://www.bilibili.com/video/${bvid}?t=${Math.floor(seconds)}`,
+    });
+  };
+
+  const [scaleOpen, setScaleOpen] = useState(false);
+
+  /** 全局字号面板（课程 / 对话 / 笔记共用，存 uiPrefs.contentScale） */
+  const scaleControl = (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setScaleOpen((v) => !v)}
+        title="调整内容字号"
+        className="flex h-8 items-center gap-1 rounded-full px-2 text-xs text-ink-2 dark:text-ink-2-dark transition-colors hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
+      >
+        <span className="font-medium">Aa</span>
+        <span className="font-mono text-[11px] tnum">{contentScale}</span>
+      </button>
+      {scaleOpen && (
+        <div className="absolute right-0 top-9 z-20 w-40 rounded-[10px] border border-line dark:border-line-dark bg-card dark:bg-card-dark p-3 card-shadow">
+          <p className="mb-2 text-xs text-ink-2 dark:text-ink-2-dark">内容字号</p>
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => changeScale(-1)}
+              disabled={scaleIdx === 0}
+              className="h-7 w-7 rounded-lg border border-line-2 dark:border-line-2-dark text-xs disabled:opacity-40 cursor-pointer"
+            >
+              A−
+            </button>
+            <span className="font-mono text-sm tnum">{contentScale}px</span>
+            <button
+              type="button"
+              onClick={() => changeScale(1)}
+              disabled={scaleIdx === SCALES.length - 1}
+              className="h-7 w-7 rounded-lg border border-line-2 dark:border-line-2-dark text-xs disabled:opacity-40 cursor-pointer"
+            >
+              A+
+            </button>
+          </div>
+          <p className="mt-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
+            作用于课程、对话与笔记
+          </p>
+        </div>
+      )}
+    </div>
+  );
+
+  const showToast = (text: string, tone?: 'success' | 'error') => {
+    setSaveToast({ text, ...(tone ? { tone } : {}) });
+    if (saveToastTimer.current) clearTimeout(saveToastTimer.current);
+    saveToastTimer.current = setTimeout(() => setSaveToast(null), 3500);
   };
 
   const removeNote = async (note: NoteRow) => {
     if (!note.id || !confirm(`确定删除笔记「${note.title}」？`)) return;
     await deleteNote(note.id);
+    showToast(`已删除笔记「${note.title}」`);
     if (activeNoteId === note.id) {
       setActiveNoteId(null);
       noteRevRef.current = 1;
@@ -597,22 +1060,24 @@ export default function App() {
     <div className="min-h-screen bg-page dark:bg-page-dark text-ink dark:text-ink-dark text-[13px]">
       {/* 置顶区：header + Tabs + CourseContextBar 整体吸顶（§6） */}
       <div className="sticky top-0 z-10 bg-page/75 dark:bg-page-dark/75 backdrop-blur-[12px]">
-        <header className="flex items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-2">
-            <img src="/icon/128.png" alt="BiliNote" className="h-5 w-5 rounded-[6px]" />
-            <h1 className="text-[15px] font-semibold tracking-tight">BiliNote</h1>
-          </div>
-          <button
-            type="button"
-            onClick={openOptions}
-            title="模型设置"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-ink-2 dark:text-ink-2-dark transition-colors duration-150 hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
-          >
-            <SettingsIcon size={16} />
-          </button>
-        </header>
-
-        <Tabs tabs={TABS} active={activeTab} onChange={switchTab} />
+        <Tabs
+          tabs={TABS}
+          active={activeTab}
+          onChange={switchTab}
+          rightSlot={
+            <div className="flex items-center gap-1">
+              {scaleControl}
+              <button
+                type="button"
+                onClick={openOptions}
+                title="设置"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-ink-2 dark:text-ink-2-dark transition-colors duration-150 hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
+              >
+                <SettingsIcon size={16} />
+              </button>
+            </div>
+          }
+        />
 
         {/* CourseContextBar（§6）：分 P + 播放时间 + 当前章节 + 上下文完整度；「我的」Tab 不显示 */}
         {ctx && status !== 'no-video' && status !== 'loading' && activeTab !== 'profile' && (
@@ -631,7 +1096,7 @@ export default function App() {
         )}
       </div>
 
-      <main className="p-4 space-y-4">
+      <main className="p-4 space-y-4" style={{ zoom: contentScale / 13 }}>
         {/* ================= 课程 Tab ================= */}
         <div className={activeTab === 'course' ? 'space-y-4' : 'hidden'}>
         {status === 'loading' && (
@@ -639,16 +1104,161 @@ export default function App() {
         )}
 
         {status === 'no-video' && (
-          <div className="flex flex-col items-center gap-2 py-12 text-center">
-            <GraduationCapIcon
-              size={40}
-              strokeWidth={1.5}
-              className="text-ink-3 dark:text-ink-3-dark"
-            />
-            <p className="text-[15px] font-medium">未检测到 B站视频页。</p>
+          <div className="space-y-3">
             <p className="text-xs text-ink-2 dark:text-ink-2-dark">
-              请打开 bilibili.com 的任意视频播放页，这里会自动出现「一键分析」。
+              当前不在 B站视频页。以下是已解析的课程，可只读查看；要解析新视频请打开 bilibili.com 播放页。
             </p>
+            {library === null ? (
+              <p className="text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
+            ) : library.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 py-12 text-center">
+                <GraduationCapIcon
+                  size={40}
+                  strokeWidth={1.5}
+                  className="text-ink-3 dark:text-ink-3-dark"
+                />
+                <p className="text-[15px] font-medium">课程库还是空的。</p>
+                <p className="text-xs text-ink-2 dark:text-ink-2-dark">
+                  打开 bilibili.com 的任意视频播放页并完成一次分析，这里就会出现。
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {library.map((c) => (
+                  <button
+                    key={c.bvid}
+                    type="button"
+                    onClick={() => void openCourse(c)}
+                    className={`flex w-full items-center gap-3 rounded-[12px] border bg-card dark:bg-card-dark p-2.5 text-left transition-colors hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer ${
+                      viewing?.course.bvid === c.bvid
+                        ? 'border-brand-500'
+                        : 'border-line dark:border-line-dark'
+                    }`}
+                  >
+                    {c.cover ? (
+                      <img
+                        src={c.cover}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="h-[48px] w-[76px] shrink-0 rounded-lg object-cover"
+                      />
+                    ) : (
+                      <span className="flex h-[48px] w-[76px] shrink-0 items-center justify-center rounded-lg gradient-brand">
+                        <ClapperboardIcon size={18} className="text-white" />
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px] font-medium">{c.title}</span>
+                      <span className="mt-0.5 block truncate text-xs text-ink-3 dark:text-ink-3-dark">
+                        {c.owner || '未知UP'} ·{' '}
+                        {c.styles.length > 0
+                          ? c.styles.map((st) => noteStyleLabel(st)).join(' / ')
+                          : '无分析'}
+                        {c.hasNotes ? ' · 有笔记' : ''}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {viewing && (
+              <Card>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="min-w-0 flex-1 truncate text-[13px] font-medium">
+                    {viewing.course.title}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (
+                        !confirm(
+                          `确定删除《${viewing.course.title}》的全部分析缓存？笔记会保留。`,
+                        )
+                      )
+                        return;
+                      void deleteSummaryCache(viewing.course.bvid).then(async () => {
+                        setViewing(null);
+                        await refreshLibrary();
+                        showToast('已删除该课程的分析缓存');
+                      });
+                    }}
+                    className="shrink-0 text-xs text-ink-3 dark:text-ink-3-dark hover:text-red-500 transition-colors cursor-pointer"
+                    title="删除该课程的全部分析结果缓存（笔记保留）"
+                  >
+                    删除分析缓存
+                  </button>
+                </div>
+
+                {viewing.course.styles.length > 1 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {viewing.course.styles.map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => void switchViewingStyle(viewing.course, st)}
+                        className={`rounded-full px-2 py-0.5 text-xs transition-colors cursor-pointer ${
+                          st === viewing.style
+                            ? 'bg-brand-soft dark:bg-brand-soft-dark text-brand-500 dark:text-brand-300'
+                            : 'bg-surface-2 dark:bg-surface-2-dark text-ink-2 dark:text-ink-2-dark'
+                        }`}
+                      >
+                        {noteStyleLabel(st)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-3 max-h-[420px] overflow-y-auto rounded-[10px] border border-line dark:border-line-dark p-3">
+                  {viewing.result ? (
+                    <MarkdownPreview
+                      markdown={analysisToMarkdown(viewing.result)}
+                      onSeek={seek}
+                    />
+                  ) : (
+                    <p className="text-xs text-ink-2 dark:text-ink-2-dark">该课程暂无分析结果。</p>
+                  )}
+                </div>
+
+                {viewing.notes.length > 0 && (
+                  <div className="mt-3 space-y-1">
+                    <p className="text-xs font-medium text-ink-2 dark:text-ink-2-dark">笔记</p>
+                    {viewing.notes.map((n) => (
+                      <div key={n.id}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLibraryNoteId(libraryNoteId === n.id ? null : (n.id ?? null))
+                          }
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
+                        >
+                          <span className="min-w-0 flex-1 truncate">{n.title}</span>
+                          <span className="shrink-0 text-ink-3 dark:text-ink-3-dark tnum">
+                            {new Date(n.updatedAt).toLocaleDateString('zh-CN')}
+                          </span>
+                        </button>
+                        {libraryNoteId === n.id && (
+                          <div className="border-t border-line dark:border-line-dark px-2 py-2">
+                            <div className="max-h-72 overflow-y-auto">
+                              <MarkdownPreview
+                                markdown={n.contentMd}
+                                onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
+                              />
+                            </div>
+                            {n.blocks && n.blocks.length > 0 && (
+                              <VisualBlocks
+                                blocks={n.blocks}
+                                onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
+                              />
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            )}
           </div>
         )}
 
@@ -790,18 +1400,41 @@ export default function App() {
                 <CircleCheckBigIcon size={14} className="shrink-0 text-emerald-500" />
                 <span className="truncate">
                   {cached ? '缓存结果' : '分析完成'}
+                  {cached && cachedModel ? ` · ${cachedModel}` : ''}
                   {result.tokenUsage && ` · 输入约 ${result.tokenUsage.estimatedInput} tokens`}
                 </span>
                 {subtitleSource === 'stt' && <Badge tone="neutral">字幕为 AI 转写</Badge>}
+                {cached &&
+                  !result.rawMarkdown &&
+                  !result.sections.some((sec) => sec.blocks && sec.blocks.length > 0) && (
+                    <Badge tone="warning">旧缓存 · 无可视化块</Badge>
+                  )}
               </span>
-              <button
-                type="button"
-                onClick={() => analyze(true)}
-                className="flex shrink-0 items-center gap-1 text-xs text-ink-2 dark:text-ink-2-dark hover:text-brand-500 dark:hover:text-brand-300 transition-colors cursor-pointer"
-              >
-                <RefreshCwIcon size={12} />
-                重新生成
-              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button variant="ghost" size="sm" onClick={() => void saveAsNote()}>
+                  存为笔记
+                </Button>
+                <select
+                  value={style}
+                  onChange={(e) => switchStyle(e.target.value as NoteStyle)}
+                  title="切换笔记风格（各自缓存，不覆盖）"
+                  className="cursor-pointer rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-1.5 py-1 text-xs text-ink-2 dark:text-ink-2-dark outline-none"
+                >
+                  {NOTE_STYLES.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => analyze(true)}
+                  className="flex items-center gap-1 text-xs text-ink-2 dark:text-ink-2-dark hover:text-brand-500 dark:hover:text-brand-300 transition-colors cursor-pointer"
+                >
+                  <RefreshCwIcon size={12} />
+                  重新生成
+                </button>
+              </div>
             </div>
 
             {result.rawMarkdown ? (
@@ -853,9 +1486,14 @@ export default function App() {
                     />
                     <ul className="list-disc space-y-1 pl-5 marker:text-ink-3 dark:marker:text-ink-3-dark text-ink-2 dark:text-ink-2-dark">
                       {s.points.map((p, j) => (
-                        <li key={j}>{p}</li>
+                        <li key={j}>
+                          <RichText text={p} />
+                        </li>
                       ))}
                     </ul>
+                    {s.blocks && s.blocks.length > 0 && (
+                      <VisualBlocks blocks={s.blocks} onSeek={seek} />
+                    )}
                   </Card>
                 ))}
 
@@ -869,11 +1507,13 @@ export default function App() {
                             {k.time !== undefined && (
                               <TimestampLink seconds={k.time} onSeek={seek} />
                             )}
-                            <span>{k.point}</span>
+                            <span>
+                              <RichText text={k.point} />
+                            </span>
                           </p>
                           {k.explanation && (
                             <p className="mt-1 text-xs text-ink-2 dark:text-ink-2-dark">
-                              {k.explanation}
+                              <RichText text={k.explanation} />
                             </p>
                           )}
                         </li>
@@ -930,6 +1570,7 @@ export default function App() {
               flushDraft={flushDraft}
               onSeek={seek}
               onOpenNotes={(noteId) => void openNotes(noteId)}
+              style={style}
             />
           ) : (
             <p className="py-12 text-center text-xs text-ink-2 dark:text-ink-2-dark">
@@ -945,13 +1586,7 @@ export default function App() {
             <SectionTitle
               icon={<NotebookPenIcon />}
               title="笔记"
-              aside={
-                status === 'done' && result ? (
-                  <Button variant="ghost" size="sm" onClick={() => void saveAsNote()}>
-                    存为笔记
-                  </Button>
-                ) : undefined
-              }
+              aside={undefined}
             />
 
             <div className="space-y-3">
@@ -971,108 +1606,167 @@ export default function App() {
               {notes.length > 0 && (
                 <ul className="space-y-1">
                   {notes.map((n) => (
-                    <li
-                      key={n.id}
-                      className={`flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors ${
-                        n.id === activeNoteId
-                          ? 'bg-brand-soft dark:bg-brand-soft-dark'
-                          : 'hover:bg-surface-2 dark:hover:bg-surface-2-dark'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void selectNote(n)}
-                        className="min-w-0 flex-1 text-left cursor-pointer"
+                    <li key={n.id}>
+                      <div
+                        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors ${
+                          n.id === activeNoteId
+                            ? 'bg-brand-soft dark:bg-brand-soft-dark'
+                            : 'hover:bg-surface-2 dark:hover:bg-surface-2-dark'
+                        }`}
                       >
-                        <span className="block truncate">{n.title}</span>
-                        <span className="block text-xs text-ink-3 dark:text-ink-3-dark tnum">
-                          {new Date(n.updatedAt).toLocaleString('zh-CN')}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void removeNote(n)}
-                        className="shrink-0 text-ink-3 dark:text-ink-3-dark hover:text-red-500 dark:hover:text-red-400 transition-colors cursor-pointer"
-                        title="删除笔记"
-                      >
-                        <Trash2Icon size={12} />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            n.id === activeNoteId ? collapseNote() : void selectNote(n)
+                          }
+                          className="min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <span className="block truncate">{n.title}</span>
+                          <span className="block text-xs text-ink-3 dark:text-ink-3-dark tnum">
+                            {new Date(n.updatedAt).toLocaleString('zh-CN')}
+                            {n.style ? ` · ${noteStyleLabel(n.style)}` : ''}
+                            {hasQaSection(n.contentMd) ? ' · 含追问' : ''}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void removeNote(n)}
+                          className="shrink-0 text-ink-3 dark:text-ink-3-dark hover:text-red-500 dark:hover:text-red-400 transition-colors cursor-pointer"
+                          title="删除笔记"
+                        >
+                          <Trash2Icon size={12} />
+                        </button>
+                      </div>
+
+                      {n.id === activeNoteId && activeNote && (
+                        <div className="space-y-2 border-t border-line dark:border-line-dark px-2 pt-3 pb-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="flex-1 min-w-0 truncate text-xs font-medium">
+                              {activeNote.title}
+                            </p>
+                            <Badge tone={syncBadge(syncInfo, activeNote).tone}>
+                              {syncBadge(syncInfo, activeNote).text}
+                            </Badge>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              variant="link"
+                              size="sm"
+                              onClick={() => setPreview((v) => !v)}
+                            >
+                              {preview ? '编辑' : '预览'}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={syncBusy}
+                              onClick={() => void syncNow(false)}
+                            >
+                              <CloudUploadIcon size={12} />
+                              {syncBusy ? '同步中…' : '同步到知识库'}
+                            </Button>
+                            {syncInfo?.syncStatus === 'conflict' && (
+                              <Button
+                                variant="dangerGhost"
+                                size="sm"
+                                disabled={syncBusy}
+                                onClick={() => void syncNow(true)}
+                                title="用本地内容覆盖远端页面"
+                              >
+                                强制覆盖
+                              </Button>
+                            )}
+                          </div>
+
+                          {syncInfo?.error && (
+                            <p className="text-xs text-red-600 dark:text-red-400">
+                              {syncInfo.error}
+                            </p>
+                          )}
+
+                          {preview ? (
+                            <div className="max-h-80 overflow-y-auto rounded-[10px] border border-line dark:border-line-dark p-3">
+                              <MarkdownPreview markdown={draft} onSeek={seek} />
+                            </div>
+                          ) : (
+                            <textarea
+                              value={draft}
+                              onChange={(e) => onDraftChange(e.target.value)}
+                              rows={12}
+                              spellCheck={false}
+                              className="min-h-[160px] w-full resize-y rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-3 py-2 font-mono text-xs leading-relaxed text-ink dark:text-ink-dark placeholder:text-ink-3 dark:placeholder:text-ink-3-dark outline-none transition-colors duration-150 focus:border-brand-500 focus:ring-2 focus:ring-brand-ring dark:focus:ring-brand-ring-dark"
+                              placeholder="用 Markdown 记录你的笔记…"
+                            />
+                          )}
+
+                          {preview && activeNote.blocks && activeNote.blocks.length > 0 && (
+                            <VisualBlocks blocks={activeNote.blocks} onSeek={seek} />
+                          )}
+
+                          <p className="text-[11px] text-ink-3 dark:text-ink-3-dark">
+                            {saving
+                              ? '保存中…'
+                              : draft !== savedDraft
+                                ? '编辑中…（停止输入 1 秒后自动保存）'
+                                : '已自动保存'}
+                          </p>
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>
               )}
-
-              {activeNote && (
-                <div className="space-y-2 border-t border-line dark:border-line-dark pt-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="flex-1 min-w-0 truncate text-xs font-medium">
-                      {activeNote.title}
-                    </p>
-                    <Badge tone={syncBadge(syncInfo, activeNote).tone}>
-                      {syncBadge(syncInfo, activeNote).text}
-                    </Badge>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button variant="link" size="sm" onClick={() => setPreview((v) => !v)}>
-                      {preview ? '编辑' : '预览'}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={syncBusy}
-                      onClick={() => void syncNow(false)}
-                    >
-                      <CloudUploadIcon size={12} />
-                      {syncBusy ? '同步中…' : '同步到知识库'}
-                    </Button>
-                    {syncInfo?.syncStatus === 'conflict' && (
-                      <Button
-                        variant="dangerGhost"
-                        size="sm"
-                        disabled={syncBusy}
-                        onClick={() => void syncNow(true)}
-                        title="用本地内容覆盖远端页面"
-                      >
-                        强制覆盖
-                      </Button>
-                    )}
-                  </div>
-
-                  {syncInfo?.error && (
-                    <p className="text-xs text-red-600 dark:text-red-400">{syncInfo.error}</p>
-                  )}
-
-                  {preview ? (
-                    <div className="max-h-80 overflow-y-auto rounded-[10px] border border-line dark:border-line-dark p-3">
-                      <MarkdownPreview markdown={draft} onSeek={seek} />
-                    </div>
-                  ) : (
-                    <textarea
-                      value={draft}
-                      onChange={(e) => onDraftChange(e.target.value)}
-                      rows={12}
-                      spellCheck={false}
-                      className="min-h-[160px] w-full resize-y rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-3 py-2 font-mono text-xs leading-relaxed text-ink dark:text-ink-dark placeholder:text-ink-3 dark:placeholder:text-ink-3-dark outline-none transition-colors duration-150 focus:border-brand-500 focus:ring-2 focus:ring-brand-ring dark:focus:ring-brand-ring-dark"
-                      placeholder="用 Markdown 记录你的笔记…"
-                    />
-                  )}
-
-                  <p className="text-[11px] text-ink-3 dark:text-ink-3-dark">
-                    {saving
-                      ? '保存中…'
-                      : draft !== savedDraft
-                        ? '编辑中…（停止输入 1 秒后自动保存）'
-                        : '已自动保存'}
-                  </p>
-                </div>
-              )}
             </div>
           </Card>
         ) : (
-          <p className="py-12 text-center text-xs text-ink-2 dark:text-ink-2-dark">
-            打开 B站视频播放页后，这里会显示当前课程的笔记。
-          </p>
+          <Card>
+            <SectionTitle icon={<NotebookPenIcon />} title="全部笔记" />
+            <p className="mb-3 text-xs text-ink-2 dark:text-ink-2-dark">
+              当前不在 B站视频页，以下为本机全部笔记（只读）；点击时间戳会在新标签打开对应视频。
+            </p>
+            {allNotes === null ? (
+              <p className="text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
+            ) : allNotes.length === 0 ? (
+              <p className="text-xs text-ink-2 dark:text-ink-2-dark">还没有笔记。</p>
+            ) : (
+              <ul className="space-y-1">
+                {allNotes.map((n) => (
+                  <li key={n.id}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAllNoteId(allNoteId === n.id ? null : (n.id ?? null))
+                      }
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{n.title}</span>
+                      <span className="shrink-0 text-ink-3 dark:text-ink-3-dark tnum">
+                        {new Date(n.updatedAt).toLocaleDateString('zh-CN')}
+                        {n.style ? ` · ${noteStyleLabel(n.style)}` : ''}
+                      </span>
+                    </button>
+                    {allNoteId === n.id && (
+                      <div className="border-t border-line dark:border-line-dark px-2 py-2">
+                        <div className="max-h-80 overflow-y-auto">
+                          <MarkdownPreview
+                            markdown={n.contentMd}
+                            onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
+                          />
+                        </div>
+                        {n.blocks && n.blocks.length > 0 && (
+                          <VisualBlocks
+                            blocks={n.blocks}
+                            onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
         )}
         </div>
 
@@ -1081,6 +1775,40 @@ export default function App() {
           <ProfileView visible={activeTab === 'profile'} />
         </div>
       </main>
+
+      {saveToast && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-3 z-30 flex justify-center px-3">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-line dark:border-line-dark bg-card dark:bg-card-dark px-3 py-2 text-xs card-shadow">
+            {saveToast.tone === 'error' ? (
+              <TriangleAlertIcon size={14} className="shrink-0 text-amber-500" />
+            ) : (
+              <CheckIcon size={14} className="shrink-0 text-emerald-500" />
+            )}
+            <span className="text-ink dark:text-ink-dark">{saveToast.text}</span>
+            {saveToast.noteId !== undefined && (
+              <button
+                type="button"
+                onClick={() => {
+                  const id = saveToast.noteId;
+                  setSaveToast(null);
+                  void openNotes(id);
+                }}
+                className="font-medium text-brand-500 dark:text-brand-300 hover:underline cursor-pointer"
+              >
+                查看笔记
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSaveToast(null)}
+              aria-label="关闭提示"
+              className="text-ink-3 dark:text-ink-3-dark hover:text-ink dark:hover:text-ink-dark cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

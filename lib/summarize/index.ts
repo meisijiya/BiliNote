@@ -1,4 +1,5 @@
 export * from './types';
+export * from './style';
 export * from './chunk';
 export * from './prompts';
 export * from './pipeline';

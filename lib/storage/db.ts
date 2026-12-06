@@ -4,7 +4,8 @@
  */
 import Dexie, { type EntityTable } from 'dexie';
 import type { Cue, VideoPage } from '../bilibili/types';
-import type { AnalysisResult } from '../summarize/types';
+import type { AnalysisResult, VisualBlock } from '../summarize/types';
+import type { NoteStyle } from '../summarize/style';
 import type { ChatSession, ChatTopic, ChatTurn } from '../chat/types';
 
 export interface VideoRow {
@@ -37,8 +38,27 @@ export interface SummaryRow {
   bvid: string;
   cid: number;
   modelId: string;
+  /** 笔记风格（旧行在 v5 迁移时补 'standard'） */
+  style?: NoteStyle;
   result: AnalysisResult;
   createdAt: number;
+}
+
+/** 课程库条目：有分析结果或有笔记的视频 */
+export interface LibraryCourse {
+  bvid: string;
+  title: string;
+  cover: string;
+  owner: string;
+  duration: number;
+  parts: VideoPage[];
+  /** 最近一次活动所在分P */
+  latestCid: number;
+  latestStyle: NoteStyle;
+  /** 已缓存的风格 */
+  styles: NoteStyle[];
+  hasNotes: boolean;
+  lastAt: number;
 }
 
 export interface NoteRow {
@@ -50,6 +70,10 @@ export interface NoteRow {
   template: 'study' | 'work' | 'blank';
   source: 'ai' | 'manual' | 'mixed';
   dirty: boolean;
+  /** 生成该笔记时使用的笔记风格（同风格更新判定用） */
+  style?: NoteStyle;
+  /** 可视化块（可选；外部同步只消费 contentMd） */
+  blocks?: VisualBlock[];
   /** 乐观锁版本号（C3）：每次成功写入 +1；升级前的旧行运行时缺失，一律按 1 处理 */
   rev: number;
   createdAt: number;
@@ -98,6 +122,7 @@ export const db = new Dexie('bilinote') as Dexie & {
   chatTopics: EntityTable<ChatTopic, 'id'>;
   chatTurns: EntityTable<ChatTurn, 'id'>;
   connectorSync: EntityTable<ConnectorSyncRow, 'id'>;
+  analysisChunks: EntityTable<AnalysisChunkRow, 'id'>;
 };
 
 db.version(1).stores({
@@ -120,6 +145,27 @@ db.version(3).stores({
   chatTopics: 'id, sessionId',
   chatTurns: 'id, topicId, &clientRequestId',
 });
+
+// v6：分析分段摘要检查点（SW 被杀后断点续跑，不重复烧已完成分段的 token）
+db.version(6).stores({
+  analysisChunks: '++id, bvid, [bvid+cid], &[bvid+cid+signature+index]',
+});
+
+// v5：分析结果缓存增加笔记风格维度（缓存键 [bvid+cid+modelId+style]）；
+// 旧行迁移补 style='standard'，保证旧缓存仍能按新键命中。
+db.version(5)
+  .stores({
+    summaries:
+      '++id, &[bvid+cid+modelId+style], bvid, [bvid+cid], [bvid+cid+style], createdAt',
+  })
+  .upgrade((tx) =>
+    tx
+      .table('summaries')
+      .toCollection()
+      .modify((row: SummaryRow) => {
+        row.style = row.style ?? 'standard';
+      }),
+  );
 
 // ---------- 便捷读写 ----------
 
@@ -149,31 +195,104 @@ export async function getCachedSummary(
   bvid: string,
   cid: number,
   modelId: string,
+  style: NoteStyle = 'standard',
 ): Promise<SummaryRow | undefined> {
   return db.summaries
-    .where('[bvid+cid+modelId]')
-    .equals([bvid, cid, modelId])
+    .where('[bvid+cid+modelId+style]')
+    .equals([bvid, cid, modelId, style])
     .first();
 }
 
-/** 当前 cid 最近一次缓存的分析结果（不限模型；AI Chat 上下文用） */
+/** 指定风格下任意模型的最新缓存（切风格时优先命中） */
+export async function getCachedSummaryByStyle(
+  bvid: string,
+  cid: number,
+  style: NoteStyle,
+): Promise<SummaryRow | undefined> {
+  const rows = await db.summaries
+    .where('[bvid+cid+style]')
+    .equals([bvid, cid, style])
+    .sortBy('createdAt');
+  return rows[rows.length - 1];
+}
+
+/** 当前 cid 最近一次缓存的分析结果；给 style 时优先该风格，缺失则退到任意风格 */
 export async function getLatestSummary(
   bvid: string,
   cid: number,
+  style?: NoteStyle,
 ): Promise<SummaryRow | undefined> {
+  if (style) {
+    const preferred = await getCachedSummaryByStyle(bvid, cid, style);
+    if (preferred) return preferred;
+  }
   const rows = await db.summaries.where('[bvid+cid]').equals([bvid, cid]).sortBy('createdAt');
   return rows[rows.length - 1];
 }
 
 export async function saveSummary(row: Omit<SummaryRow, 'id'>): Promise<void> {
-  // 单事务内 读旧行 → put（自然唯一键 [bvid+cid+modelId]）：不做 delete→add
+  const style = row.style ?? 'standard';
+  // 单事务内 读旧行 → put（自然唯一键 [bvid+cid+modelId+style]）：不做 delete→add
   await db.transaction('rw', db.summaries, async () => {
     const old = await db.summaries
-      .where('[bvid+cid+modelId]')
-      .equals([row.bvid, row.cid, row.modelId])
+      .where('[bvid+cid+modelId+style]')
+      .equals([row.bvid, row.cid, row.modelId, style])
       .first();
-    await db.summaries.put({ ...row, id: old?.id });
+    await db.summaries.put({ ...row, style, id: old?.id });
   });
+}
+
+export interface AnalysisChunkRow {
+  id?: number;
+  bvid: string;
+  cid: number;
+  /** 断点签名：cue 数 / 首尾时间 / chunk 预算，任一变化即不可复用 */
+  signature: string;
+  index: number;
+  summary: string;
+  createdAt: number;
+}
+
+/** 读取可复用的分段摘要检查点 */
+export async function loadAnalysisChunks(
+  bvid: string,
+  cid: number,
+  signature: string,
+): Promise<Map<number, string>> {
+  const rows = await db.analysisChunks
+    .where('[bvid+cid]')
+    .equals([bvid, cid])
+    .toArray();
+  const out = new Map<number, string>();
+  for (const r of rows) if (r.signature === signature) out.set(r.index, r.summary);
+  return out;
+}
+
+export async function saveAnalysisChunk(row: AnalysisChunkRow): Promise<void> {
+  const old = await db.analysisChunks
+    .where('[bvid+cid+signature+index]')
+    .equals([row.bvid, row.cid, row.signature, row.index])
+    .first();
+  await db.analysisChunks.put({ ...row, id: old?.id });
+}
+
+/** 分析成功后清掉检查点，避免长期占库 */
+export async function clearAnalysisChunks(bvid: string, cid: number): Promise<void> {
+  await db.analysisChunks.where('[bvid+cid]').equals([bvid, cid]).delete();
+}
+
+/** 某视频的全部分析结果（课程库统计风格用） */
+export async function listSummariesByVideo(bvid: string): Promise<SummaryRow[]> {
+  return db.summaries.where('bvid').equals(bvid).toArray();
+}
+
+/** 删除某视频（可按分P限定）的全部分析结果缓存；笔记不受影响 */
+export async function deleteSummaryCache(bvid: string, cid?: number): Promise<void> {
+  if (cid === undefined) {
+    await db.summaries.where('bvid').equals(bvid).delete();
+    return;
+  }
+  await db.summaries.where('[bvid+cid]').equals([bvid, cid]).delete();
 }
 
 export async function upsertVideo(video: Omit<VideoRow, 'firstSeenAt' | 'lastViewedAt'>): Promise<void> {
@@ -191,7 +310,7 @@ const NOTE_VERSIONS_KEEP = 10;
 
 export async function createNote(
   input: Pick<NoteRow, 'bvid' | 'cid' | 'title' | 'contentMd'> &
-    Partial<Pick<NoteRow, 'template' | 'source'>>,
+    Partial<Pick<NoteRow, 'template' | 'source' | 'style' | 'blocks'>>,
 ): Promise<NoteRow> {
   const now = Date.now();
   const row: Omit<NoteRow, 'id'> = {
@@ -221,9 +340,11 @@ export class NoteRevConflict extends Error {
  * 成功写入一律 rev+1 并标记 dirty（待同步）。
  * expectedRev 提供时做 CAS 校验，不匹配抛 NoteRevConflict。
  */
+type NotePatch = Partial<Pick<NoteRow, 'title' | 'contentMd' | 'blocks' | 'style'>>;
+
 async function persistNotePatch(
   id: number,
-  patch: Partial<Pick<NoteRow, 'title' | 'contentMd'>>,
+  patch: NotePatch,
   expectedRev?: number,
 ): Promise<NoteRow> {
   return db.transaction('rw', db.notes, db.noteVersions, async () => {
@@ -257,7 +378,7 @@ async function persistNotePatch(
  */
 export async function saveNote(
   id: number,
-  patch: Partial<Pick<NoteRow, 'title' | 'contentMd'>>,
+  patch: NotePatch,
 ): Promise<void> {
   await persistNotePatch(id, patch);
 }
@@ -268,7 +389,7 @@ export async function saveNote(
  */
 export async function saveNoteCAS(
   id: number,
-  patch: Partial<Pick<NoteRow, 'title' | 'contentMd'>>,
+  patch: NotePatch,
   expectedRev: number,
 ): Promise<NoteRow> {
   return persistNotePatch(id, patch, expectedRev);
@@ -281,6 +402,59 @@ export async function getNote(id: number): Promise<NoteRow | undefined> {
 export async function listNotesByVideo(bvid: string): Promise<NoteRow[]> {
   const rows = await db.notes.where('bvid').equals(bvid).sortBy('updatedAt');
   return rows.reverse();
+}
+
+/** 全部笔记（无视频上下文的课程库 / 笔记视图） */
+export async function listAllNotes(): Promise<NoteRow[]> {
+  const rows = await db.notes.orderBy('updatedAt').toArray();
+  return rows.reverse();
+}
+
+/** 课程库：有分析结果或有笔记的视频，按最近活动倒序 */
+export async function listCourseLibrary(): Promise<LibraryCourse[]> {
+  const [videos, summaries, notes] = await Promise.all([
+    db.videos.toArray(),
+    db.summaries.toArray(),
+    db.notes.toArray(),
+  ]);
+  const byBvid = new Map<string, LibraryCourse>();
+  const ensure = (bvid: string): LibraryCourse => {
+    const hit = byBvid.get(bvid);
+    if (hit) return hit;
+    const video = videos.find((v) => v.bvid === bvid);
+    const row: LibraryCourse = {
+      bvid,
+      title: video?.title ?? bvid,
+      cover: video?.cover ?? '',
+      owner: video?.owner ?? '',
+      duration: video?.duration ?? 0,
+      parts: video?.parts ?? [],
+      latestCid: 0,
+      latestStyle: 'standard',
+      styles: [],
+      hasNotes: false,
+      lastAt: 0,
+    };
+    byBvid.set(bvid, row);
+    return row;
+  };
+  for (const s of summaries) {
+    const course = ensure(s.bvid);
+    const style = s.style ?? 'standard';
+    if (!course.styles.includes(style)) course.styles.push(style);
+    if (s.createdAt >= course.lastAt) {
+      course.lastAt = s.createdAt;
+      course.latestCid = s.cid;
+      course.latestStyle = style;
+    }
+  }
+  for (const n of notes) {
+    const course = ensure(n.bvid);
+    course.hasNotes = true;
+    if (course.latestCid === 0) course.latestCid = n.cid;
+    course.lastAt = Math.max(course.lastAt, n.updatedAt);
+  }
+  return [...byBvid.values()].sort((a, b) => b.lastAt - a.lastAt);
 }
 
 export async function listNoteVersions(noteId: number): Promise<NoteVersionRow[]> {

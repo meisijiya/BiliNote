@@ -38,6 +38,8 @@ interface InlineStyle {
   bold?: boolean;
   italic?: boolean;
   code?: boolean;
+  /** 高亮（==x==）：用 Notion 的黄色背景色近似 */
+  highlight?: boolean;
   link?: string;
 }
 
@@ -54,7 +56,7 @@ function richText(content: string, style: InlineStyle): NotionRichText {
       code: style.code ?? false,
       strikethrough: false,
       underline: false,
-      color: 'default',
+      color: style.highlight ? 'yellow_background' : 'default',
     },
   };
 }
@@ -64,6 +66,7 @@ function sameStyle(a: NotionRichText, b: NotionRichText): boolean {
     a.annotations.bold === b.annotations.bold &&
     a.annotations.italic === b.annotations.italic &&
     a.annotations.code === b.annotations.code &&
+    a.annotations.color === b.annotations.color &&
     (a.text.link?.url ?? '') === (b.text.link?.url ?? '')
   );
 }
@@ -118,6 +121,13 @@ export function parseInline(text: string, style: InlineStyle = {}): NotionRichTe
         pushBuf();
         out.push(...parseInline(bold[1], { ...style, bold: true }));
         i += bold[0].length;
+        continue;
+      }
+      const highlight = /^==([^=\n]+)==/.exec(rest);
+      if (highlight) {
+        pushBuf();
+        out.push(...parseInline(highlight[1], { ...style, highlight: true }));
+        i += highlight[0].length;
         continue;
       }
       const italic = /^\*([^*\n]+)\*/.exec(rest);
@@ -292,6 +302,18 @@ export function markdownToNotionBlocks(md: string): NotionBlock[] {
     if (numbered) {
       flushParagraph();
       pushTextBlocks(blocks, 'numbered_list_item', numbered[1].trim());
+      i++;
+      continue;
+    }
+
+    const tableRow = /^[ \t]*\|(.+)\|[ \t]*$/.exec(line);
+    if (tableRow) {
+      flushParagraph();
+      const cells = tableRow[1].split('|').map((c) => c.trim());
+      const isSeparator = cells.every((c) => /^:?-{3,}:?$/.test(c));
+      if (!isSeparator) {
+        blocks.push(makeBlock('bulleted_list_item', parseInline(cells.join(' ｜ '))));
+      }
       i++;
       continue;
     }

@@ -5,6 +5,41 @@ export interface OutlineItem {
   time: number;
 }
 
+/** 可视化块的受限类型：不支持自由 HTML / 图表库 */
+export type VisualBlockType =
+  | 'timeline'
+  | 'steps'
+  | 'flow'
+  | 'compare'
+  | 'table'
+  | 'callout'
+  | 'term'
+  | 'code'
+  | 'quiz'
+  | 'checklist';
+
+/** 嵌在分段内的展示单元；时间段由所属 section 保证 */
+export interface VisualBlock {
+  type: VisualBlockType;
+  title?: string;
+  /** 秒，可选；有则提供跳转 */
+  time?: number;
+  /** timeline / steps / flow / checklist */
+  items?: string[];
+  /** table 表头 */
+  headers?: string[];
+  /** table 行（每行与表头等长） */
+  rows?: string[][];
+  /** compare 左栏 */
+  left?: string[];
+  /** compare 右栏 */
+  right?: string[];
+  /** callout / term / code 正文 */
+  body?: string;
+  /** code 语言 */
+  lang?: string;
+}
+
 export interface SectionSummary {
   title: string;
   /** 秒 */
@@ -12,6 +47,8 @@ export interface SectionSummary {
   /** 秒 */
   end: number;
   points: string[];
+  /** 可视化块（可选；旧缓存无此字段） */
+  blocks?: VisualBlock[];
 }
 
 export interface KeyPoint {

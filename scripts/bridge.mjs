@@ -31,6 +31,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
 
 const VERSION = 1;
@@ -505,7 +506,9 @@ function startMcpProxy(argv) {
   });
 }
 
-const isMain = process.argv[1] && import.meta.url === `file://${path.resolve(process.argv[1])}`;
+// Windows 盘符路径拼 file:// 不合法（file://D:/... != file:///D:/...），统一走 pathToFileURL
+const isMain =
+  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
   if (process.argv[2] === 'mcp-proxy') startMcpProxy(process.argv);
   else startMarkdownBridge(process.argv);

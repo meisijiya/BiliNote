@@ -34,6 +34,7 @@ import {
   type SttConfig,
 } from '../../lib/storage';
 import { isSttConfig } from '../../lib/transcribe';
+import { NOTE_STYLES, type NoteStyle } from '../../lib/summarize';
 import { insecureHttpError, originPattern } from '../../lib/host-permissions';
 import ConnectorsSection from './ConnectorsSection';
 
@@ -103,6 +104,7 @@ export default function App() {
 
   // ---- 偏好开关 ----
   const [danmaku, setDanmaku] = useState(false);
+  const [defaultStyle, setDefaultStyle] = useState<NoteStyle>('standard');
   const [chatAutoRecord, setChatAutoRecord] = useState(true);
   // 数据边界（ABC 混合 · C 逐项开关，默认全开 = 最小暴露基线）
   const [privSubtitles, setPrivSubtitles] = useState(true);
@@ -145,6 +147,7 @@ export default function App() {
     setProfiles(p);
     setActiveId(prefs.activeProfileId ?? p[0]?.id);
     setDanmaku(prefs.includeDanmaku);
+    setDefaultStyle(prefs.defaultStyle);
     setChatAutoRecord(prefs.chatAutoRecord);
     setPrivSubtitles(prefs.privacySendSubtitles);
     setPrivNote(prefs.privacySendNoteExcerpt);
@@ -671,6 +674,26 @@ export default function App() {
                 onChange={(v) => void onToggleDanmaku(v)}
                 aria-label="分析时附带弹幕高光上下文"
               />
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-3 border-t border-line dark:border-line-dark pt-3">
+              <p className="text-ink-2 dark:text-ink-2-dark">
+                默认笔记风格（同一视频的不同风格结果各自缓存，切换不覆盖）
+              </p>
+              <select
+                value={defaultStyle}
+                onChange={(e) => {
+                  const next = e.target.value as NoteStyle;
+                  setDefaultStyle(next);
+                  void setPrefs({ defaultStyle: next });
+                }}
+                className="shrink-0 rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-2 py-1 text-xs text-ink dark:text-ink-dark outline-none"
+              >
+                {NOTE_STYLES.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.label}
+                  </option>
+                ))}
+              </select>
             </div>
           </Card>
         </section>

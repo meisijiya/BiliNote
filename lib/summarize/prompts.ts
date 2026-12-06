@@ -3,6 +3,7 @@ import type { Cue } from '../bilibili/types';
 import type { DanmakuItem } from '../bilibili/danmaku';
 import { formatTimestamp } from '../types';
 import type { CueChunk } from './chunk';
+import { noteStyleInstruction, type NoteStyle } from './style';
 
 export function cuesToTranscript(cues: Cue[]): string {
   return cues.map((c) => `[${formatTimestamp(c.start)}] ${c.text}`).join('\n');
@@ -32,11 +33,29 @@ ${cuesToTranscript(chunk.cues)}`,
 
 export const REDUCE_SCHEMA_HINT = `{
   "outline": [{ "title": "章节标题", "time": "mm:ss" }],
-  "sections": [{ "title": "小节标题", "start": "mm:ss", "end": "mm:ss", "points": ["要点1", "要点2"] }],
+  "sections": [{
+    "title": "小节标题", "start": "mm:ss", "end": "mm:ss",
+    "points": ["要点1", "要点2"],
+    "blocks": [{ "type": "steps", "title": "流程标题", "time": "mm:ss", "items": ["步骤1", "步骤2"] }]
+  }],
   "keyPoints": [{ "point": "知识点/难点", "explanation": "面向初学者的讲解", "time": "mm:ss" }],
   "extensions": [{ "title": "延伸概念/进阶方向", "detail": "简要说明" }],
   "caveats": [{ "title": "易错点/常见误区", "detail": "说明与建议" }]
 }`;
+
+/** blocks 字段的可选类型与上限（渲染器只认这些类型） */
+export const BLOCK_SCHEMA_HINT = `blocks 用于把该分段的重点可视化，必填（每段 2-4 个块，全片 8-24 个）：
+- timeline: { "type":"timeline", "title":…, "items":["mm:ss 事件"] }（多事件演进）
+- steps:    { "type":"steps", "title":…, "time":"mm:ss", "items":["步骤"] }（流程/开发步骤/操作序列）
+- flow:     { "type":"flow", "title":…, "items":["节点1","节点2","节点3"] }（横向流程图，2-5 个节点，节点间自动画箭头）
+- compare:  { "type":"compare", "title":…, "left":["A"], "right":["B"] }（对照，两侧逐条对应）
+- table:    { "type":"table", "title":…, "headers":["列1","列2"], "rows":[["值1","值2"]] }（2-4 列，每行与表头等长）
+- callout:  { "type":"callout", "title":…, "body":"一句话结论或要点" }（金句/核心结论）
+- term:     { "type":"term", "title":"术语", "body":"解释" }（术语/概念定义）
+- code:     { "type":"code", "title":…, "lang":"ts", "body":"代码" }（命令/代码/配置，有实际代码时优先用）
+- quiz:     { "type":"quiz", "title":"问题", "body":"答案" }（自测题，答案默认折叠）
+- checklist:{ "type":"checklist", "title":…, "items":["检查项"] }（可勾选的清单/排错步骤）
+选型：按分段内容挑最合适的 2-4 种，不要整片只用一个类型，也不要为凑数硬造；但每个分段至少要给 2 个块。块的 time 必须落在该分段的 start-end 内；items 每条一句话、不重复 points 的原句；compare 的 left/right 条数一致；table 每行列数与 headers 一致。`;
 
 /** Reduce 阶段：合并块摘要为全局大纲与分段总结 */
 export function reducePrompt(
@@ -46,6 +65,8 @@ export function reducePrompt(
   chunkSummaries: string[],
   /** 可选：弹幕采样（F-02），作为「弹幕高光」辅助上下文 */
   danmaku?: DanmakuItem[],
+  /** 可选：笔记风格（只改详略与侧重，不改 Schema） */
+  style?: NoteStyle,
 ): { role: 'system' | 'user'; content: string }[] {
   const danmakuSection =
     danmaku && danmaku.length > 0
@@ -65,8 +86,11 @@ ${REDUCE_SCHEMA_HINT}
 4. 分段要点必须保留关键术语 / 命令 / 代码符号 / 参数名的原始写法，并解释「为什么」（原理、动机、适用场景），而不只罗列结论
 5. extensions 2-4 条：拓展知识，指基于公认知识、与本节内容强相关的延伸概念或进阶学习方向；可超出字幕范围，但不确定的宁可不写，禁止编造
 6. caveats 2-4 条：注意事项，指初学者易错点、常见误区、实践建议
-7. 禁止编造内容中没有出现的知识点
-8. 输出纪律：所有思考在内部完成——严禁输出 <think> 等任何思考标签、分析计划或解释性前言；输出的第一个字符必须是 {，最后一个字符必须是 }`,
+7. ${BLOCK_SCHEMA_HINT}
+8. 正文重点标注：sections[].points 与 keyPoints[].explanation 中，关键术语、结论、易错点用 **加粗** 包裹（每条最多 2 处），需要强提示的数值/对比用 ==高亮== 包裹；不要整句加粗
+9. 禁止编造内容中没有出现的知识点
+10. ${noteStyleInstruction(style)}
+11. 输出纪律：所有思考在内部完成——严禁输出 <think> 等任何思考标签、分析计划或解释性前言；输出的第一个字符必须是 {，最后一个字符必须是 }`,
     },
     {
       role: 'user',

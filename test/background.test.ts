@@ -140,6 +140,9 @@ vi.mock('../lib/summarize', () => ({
     control.summarizeCalls.push(params);
     return control.summarizeImpl!(params);
   },
+  isNoteStyle: (v: unknown) =>
+    v === 'standard' || v === 'brief' || v === 'exam' || v === 'philosophy',
+  chunkSignature: () => 'sig',
 }));
 
 vi.mock('../lib/connectors', () => ({
@@ -352,7 +355,11 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  for (const p of livePorts.splice(0)) p.disconnect();
+  for (const p of livePorts.splice(0)) {
+    // 先取消再断开：任务注册表与并发槽位是模块级状态，跨用例必须清干净
+    p.send({ type: 'cancel' });
+    p.disconnect();
+  }
 });
 
 // ---------- 分析端口（C1 / P1.8 / C5） ----------
@@ -399,6 +406,7 @@ describe('ANALYZE_PORT 身份绑定与先存后报', () => {
       bvid: 'BV1ana',
       cid: 22,
       modelId: 'Kimi/kimi-k2@https://api.moonshot.cn/v1',
+      style: 'standard',
       result: ANALYSIS,
       createdAt: 1,
     });
@@ -434,6 +442,161 @@ describe('ANALYZE_PORT 身份绑定与先存后报', () => {
     const err = port.events.find((e) => e.type === 'error');
     expect(err).toMatchObject({ bvid: 'BV1ana', cid: 11, p: 1 });
     expect(String(err?.message)).toContain('缓存写入失败');
+  });
+});
+
+// ---------- 分析任务注册表：关面板不中止 / attach 接管 / attach-miss ----------
+
+describe('ANALYZE_PORT 任务所有权与接管', () => {
+  beforeEach(async () => {
+    control.videoInfo = videoInfoFor('BV1job', [
+      { cid: 77, page: 1, part: '正片', duration: 300 },
+    ]);
+    control.subtitle = subtitleResult();
+    await seedProfile();
+    startBg();
+  });
+
+  /** 可控的 summarize：先发一条进度，然后挂起直到测试放行 */
+  function gatedSummarize() {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    control.summarizeImpl = async (params) => {
+      const onProgress = params.onProgress as ((e: Record<string, unknown>) => void) | undefined;
+      onProgress?.({ type: 'chunk-start', index: 0, total: 2 });
+      await gate;
+      return ANALYSIS;
+    };
+    return () => release();
+  }
+
+  it('端口断开不中止任务：新端口 attach 收到进度回放，任务跑完仍推 done', async () => {
+    const release = gatedSummarize();
+    const p1 = connectPort(ANALYZE_PORT);
+    p1.send({ type: 'analyze', bvid: 'BV1job', p: 1 });
+    await waitForEvent(p1, 'chunk-start');
+
+    // 关面板
+    p1.disconnect();
+
+    // 重开面板：先查有任务，再 attach
+    const resp = (await new Promise((resolve) => {
+      for (const fn of bg.messageListeners) {
+        fn({ type: 'getAnalysisJob', bvid: 'BV1job', p: 1 }, {}, resolve);
+      }
+    })) as { ok: boolean; data: unknown };
+    expect(resp.ok).toBe(true);
+    expect(resp.data).not.toBeNull();
+
+    const p2 = connectPort(ANALYZE_PORT);
+    p2.send({ type: 'attach', bvid: 'BV1job', p: 1 });
+    await vi.waitFor(() => {
+      if (!p2.events.some((e) => e.type === 'chunk-start')) {
+        throw new Error('attach 未回放最近进度');
+      }
+    });
+
+    release();
+    await waitForEvent(p2, 'done');
+    expect(p2.events.find((e) => e.type === 'done')).toMatchObject({ bvid: 'BV1job', cid: 77 });
+  });
+
+  it('attach 未命中（无任务）→ 明确回 attach-miss，不静默', async () => {
+    const port = connectPort(ANALYZE_PORT);
+    port.send({ type: 'attach', bvid: 'BV1job', p: 1 });
+    await waitForEvent(port, 'attach-miss');
+    expect(port.events.find((e) => e.type === 'attach-miss')).toMatchObject({
+      bvid: 'BV1job',
+      p: 1,
+    });
+  });
+
+  it('attach 在任务结束后到达 → attach-miss（竞态兜底）', async () => {
+    const p1 = connectPort(ANALYZE_PORT);
+    p1.send({ type: 'analyze', bvid: 'BV1job', p: 1 });
+    await waitForEvent(p1, 'done');
+    const p2 = connectPort(ANALYZE_PORT);
+    p2.send({ type: 'attach', bvid: 'BV1job', p: 1 });
+    await waitForEvent(p2, 'attach-miss');
+  });
+
+  it('并发上限：第 3 个任务排队，前一个结束后自动开跑', async () => {
+    control.videoInfo = videoInfoFor('BV1queue', [
+      { cid: 71, page: 1, part: 'P1', duration: 300 },
+      { cid: 72, page: 2, part: 'P2', duration: 300 },
+      { cid: 73, page: 3, part: 'P3', duration: 300 },
+    ]);
+    const gates: (() => void)[] = [];
+    control.summarizeImpl = async (params) => {
+      const onProgress = params.onProgress as ((e: Record<string, unknown>) => void) | undefined;
+      onProgress?.({ type: 'chunk-start', index: 0, total: 1 });
+      await new Promise<void>((r) => gates.push(r));
+      return ANALYSIS;
+    };
+
+    const p1 = connectPort(ANALYZE_PORT);
+    const p2 = connectPort(ANALYZE_PORT);
+    const p3 = connectPort(ANALYZE_PORT);
+    p1.send({ type: 'analyze', bvid: 'BV1queue', p: 1 });
+    p2.send({ type: 'analyze', bvid: 'BV1queue', p: 2 });
+    await waitForEvent(p1, 'chunk-start');
+    await waitForEvent(p2, 'chunk-start');
+
+    // 第 3 个：并发已满 → 排队
+    p3.send({ type: 'analyze', bvid: 'BV1queue', p: 3 });
+    await waitForEvent(p3, 'queued');
+    expect(p3.events.find((e) => e.type === 'queued')).toMatchObject({ position: 1 });
+
+    // 放行第一个 → 队列推进，第 3 个开跑
+    gates.shift()?.();
+    await waitForEvent(p3, 'chunk-start');
+    gates.shift()?.();
+    gates.shift()?.();
+    await waitForEvent(p3, 'done');
+  });
+
+  it('排队中的任务可取消：不占用槽位，后续任务照常推进', async () => {
+    control.videoInfo = videoInfoFor('BV1queue', [
+      { cid: 71, page: 1, part: 'P1', duration: 300 },
+      { cid: 72, page: 2, part: 'P2', duration: 300 },
+      { cid: 73, page: 3, part: 'P3', duration: 300 },
+    ]);
+    const gates: (() => void)[] = [];
+    control.summarizeImpl = async (params) => {
+      const onProgress = params.onProgress as ((e: Record<string, unknown>) => void) | undefined;
+      onProgress?.({ type: 'chunk-start', index: 0, total: 1 });
+      await new Promise<void>((r) => gates.push(r));
+      return ANALYSIS;
+    };
+    const p1 = connectPort(ANALYZE_PORT);
+    const p2 = connectPort(ANALYZE_PORT);
+    const p3 = connectPort(ANALYZE_PORT);
+    p1.send({ type: 'analyze', bvid: 'BV1queue', p: 1 });
+    p2.send({ type: 'analyze', bvid: 'BV1queue', p: 2 });
+    await waitForEvent(p1, 'chunk-start');
+    await waitForEvent(p2, 'chunk-start');
+    p3.send({ type: 'analyze', bvid: 'BV1queue', p: 3 });
+    await waitForEvent(p3, 'queued');
+    p3.send({ type: 'cancel' });
+    await waitForEvent(p3, 'error');
+
+    gates.shift()?.();
+    gates.shift()?.();
+    await waitForEvent(p1, 'done');
+    await waitForEvent(p2, 'done');
+    // 已取消的 p3 不应开跑
+    expect(p3.events.some((e) => e.type === 'chunk-start')).toBe(false);
+  });
+
+  it('取消会中止任务：再 attach 得到 attach-miss', async () => {
+    gatedSummarize();
+    const p1 = connectPort(ANALYZE_PORT);
+    p1.send({ type: 'analyze', bvid: 'BV1job', p: 1 });
+    await waitForEvent(p1, 'chunk-start');
+    p1.send({ type: 'cancel' });
+    const p2 = connectPort(ANALYZE_PORT);
+    p2.send({ type: 'attach', bvid: 'BV1job', p: 1 });
+    await waitForEvent(p2, 'attach-miss');
   });
 });
 
@@ -601,6 +764,33 @@ describe('CHAT_PORT 契约', () => {
     const note = await getNote(written.noteId);
     expect(note?.contentMd).toContain('课程答案');
     expect(note?.rev).toBeGreaterThanOrEqual(2); // 创建 rev=1，CAS 追加后 +1
+  });
+
+  it('chatUpdateTopicAnchor：立即把话题锚点改为当前播放进度', async () => {
+    control.chatRounds = [{ deltas: ['答'], outcome: OK_OUTCOME }];
+    const port = connectPort(CHAT_PORT);
+    ask(port, { clientRequestId: 'r-anchor' });
+    await waitForEvent(port, 'answer-done');
+    const topicId = (port.events[0] as { topicId: string }).topicId;
+
+    control.playbackTime = 300;
+    const resp = (await new Promise((resolve) => {
+      for (const fn of bg.messageListeners) {
+        fn({ type: 'chatUpdateTopicAnchor', topicId }, {}, resolve);
+      }
+    })) as { ok: boolean; data?: { anchorTime: number } };
+    expect(resp.ok).toBe(true);
+    expect(resp.data?.anchorTime).toBe(300);
+    expect((await getTopic(topicId))?.anchorTime).toBe(300);
+  });
+
+  it('chatUpdateTopicAnchor：话题不存在时报错', async () => {
+    const resp = (await new Promise((resolve) => {
+      for (const fn of bg.messageListeners) {
+        fn({ type: 'chatUpdateTopicAnchor', topicId: 'missing' }, {}, resolve);
+      }
+    })) as { ok: boolean; error?: string };
+    expect(resp.ok).toBe(false);
   });
 
   it('pageUrl：分 P>1 时带 ?p=n', async () => {

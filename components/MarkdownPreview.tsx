@@ -12,6 +12,14 @@ import { parseTimestamp } from '../lib/types';
 
 const TS_RE = /(?<!\d)(?:(?:\d+):)?[0-5]?\d:[0-5]\d(?!\d)/g;
 
+/** 把 ==高亮== 转成 <mark>（代码围栏内不转） */
+export function markHighlights(md: string): string {
+  const segments = md.split(/(```[\s\S]*?(?:```|$))/g);
+  return segments
+    .map((seg, i) => (i % 2 === 1 ? seg : seg.replace(/==([^=\n]+)==/g, '<mark>$1</mark>')))
+    .join('');
+}
+
 /** 把非代码块文本里的时间戳替换为 markdown 锚点链接 */
 export function linkifyTimestamps(md: string): string {
   const segments = md.split(/(```[\s\S]*?(?:```|$))/g);
@@ -47,7 +55,7 @@ export default function MarkdownPreview(props: {
 }) {
   const html = useMemo(() => {
     ensureSanitizeHook();
-    const rendered = marked.parse(linkifyTimestamps(props.markdown), {
+    const rendered = marked.parse(markHighlights(linkifyTimestamps(props.markdown)), {
       async: false,
       gfm: true,
       breaks: true,

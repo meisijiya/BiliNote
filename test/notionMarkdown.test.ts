@@ -142,3 +142,19 @@ describe('长文本拆分（Notion 2000 字上限）', () => {
     expect(blocks[1].type).toBe('paragraph');
   });
 });
+
+describe('新语法在 Notion 侧的降级', () => {
+  it('==高亮== 转成黄色背景 rich_text', () => {
+    const rt = parseInline('这是 ==重点== 内容');
+    const hi = rt.find((t) => t.annotations.color === 'yellow_background');
+    expect(hi?.text.content).toBe('重点');
+  });
+
+  it('GFM 表格行降级为单条列表项，不塞进段落', () => {
+    const blocks = markdownToNotionBlocks('  | 方案 | 成本 |\n  | --- | --- |\n  | A | 低 |');
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0].type).toBe('bulleted_list_item');
+    expect(plainOf(blocks[0])).toBe('方案 ｜ 成本');
+    expect(plainOf(blocks[1])).toBe('A ｜ 低');
+  });
+});

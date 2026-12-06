@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { validateResult } from '../lib/summarize';
+import { chunkSignature, summarize } from '../lib/summarize/pipeline';
 
 const DURATION = 600; // 10:00
 
@@ -116,5 +117,157 @@ describe('validateResult 时间戳越界校验（回归）', () => {
       validateResult({ outline: [], sections: [], keyPoints: [] }, DURATION),
     ).toBeNull();
     expect(validateResult('not-json-object', DURATION)).toBeNull();
+  });
+});
+
+describe('validateResult 可视化块（Q18）', () => {
+  it('块嵌在分段内；越界时间 / 未知类型 / 缺字段的块丢弃', () => {
+    const r = validateResult(
+      {
+        outline: [{ title: '导论', time: '00:10' }],
+        sections: [
+          {
+            title: '需求流程',
+            start: '01:00',
+            end: '03:00',
+            points: ['a'],
+            blocks: [
+              { type: 'steps', title: '流程', time: '02:00', items: ['提需求', '排期'] },
+              { type: 'steps', time: '05:00', items: ['越界'] },
+              { type: 'mermaid', items: ['x'] },
+              { type: 'compare', left: ['A'], right: ['B'] },
+              { type: 'code', lang: 'ts', body: 'const a = 1;' },
+              { type: 'term', title: 'T', body: '解释' },
+              { type: 'callout', body: '结论' },
+            ],
+          },
+        ],
+        keyPoints: [],
+      },
+      DURATION,
+    );
+    expect(r).not.toBeNull();
+    const blocks = r!.sections[0].blocks!;
+    // 每段上限 4：最后的 callout 被截断
+    expect(blocks.map((b) => b.type)).toEqual(['steps', 'compare', 'code', 'term']);
+    expect(blocks[0]).toEqual({
+      type: 'steps',
+      title: '流程',
+      time: 120,
+      items: ['提需求', '排期'],
+    });
+  });
+
+  it('新类型：flow / table / quiz / checklist 解析与清洗', () => {
+    const r = validateResult(
+      {
+        outline: [{ title: 'o', time: '00:01' }],
+        sections: [
+          {
+            title: 's',
+            start: '00:00',
+            end: '10:00',
+            points: [],
+            blocks: [
+              { type: 'flow', title: 'F', items: ['需求', '设计', '上线'] },
+              { type: 'flow', items: ['只有一个节点'] },
+              {
+                type: 'table',
+                title: 'T',
+                headers: ['方案', '成本'],
+                rows: [
+                  ['A', '低'],
+                  ['B', '高', '多出来的列'],
+                ],
+              },
+              { type: 'quiz', title: 'Q', body: 'A' },
+              { type: 'checklist', title: 'C', items: ['检查日志'] },
+            ],
+          },
+        ],
+        keyPoints: [],
+      },
+      DURATION,
+    );
+    const blocks = r!.sections[0].blocks!;
+    expect(blocks.map((b) => b.type)).toEqual(['flow', 'table', 'quiz', 'checklist']);
+    expect(blocks[0].items).toEqual(['需求', '设计', '上线']);
+    // 列数不匹配的行被丢弃
+    expect(blocks[1].headers).toEqual(['方案', '成本']);
+    expect(blocks[1].rows).toEqual([['A', '低']]);
+  });
+
+  it('每个分段最多 4 块；无块时省略字段', () => {
+    const make = (n: number) => ({
+      outline: [{ title: 'o', time: '00:01' }],
+      sections: [
+        {
+          title: 's',
+          start: '00:00',
+          end: '10:00',
+          points: [],
+          blocks: Array.from({ length: n }, (_, i) => ({
+            type: 'callout',
+            body: `b${i}`,
+          })),
+        },
+      ],
+      keyPoints: [],
+    });
+    expect(validateResult(make(5), DURATION)!.sections[0].blocks).toHaveLength(4);
+    expect(validateResult(make(0), DURATION)!.sections[0].blocks).toBeUndefined();
+  });
+});
+
+describe('分块检查点（SW 被杀后续跑）', () => {
+  it('resume 命中时跳过对应分段的模型调用', async () => {
+    const mapCalls: string[] = [];
+    const cues = Array.from({ length: 80 }, (_, i) => ({
+      start: i,
+      end: i + 1,
+      text: '第' + i + '段内容，讲一个可以切块的知识点，长度足够触发多块。'.repeat(4),
+    }));
+    const budget = 200;
+    const sig = chunkSignature(cues, 80, budget, 'm', '');
+    const json = JSON.stringify({
+      outline: [{ title: 'o', time: '00:00' }],
+      sections: [],
+      keyPoints: [],
+    });
+    const fetchImpl = (async (_u: string, init: { body: string }) => {
+      const body = init.body || '';
+      if (body.includes('"stream":true')) {
+        const payload =
+          'data: ' +
+          JSON.stringify({ choices: [{ delta: { content: json } }] }) +
+          '\n\ndata: [DONE]\n\n';
+        return new Response(payload, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      mapCalls.push(body);
+      return new Response(JSON.stringify({ choices: [{ message: { content: '段落摘要' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as never;
+
+    const events: Array<{ type: string; preview?: string }> = [];
+    const r = await summarize({
+      cues,
+      duration: 80,
+      videoTitle: 'T',
+      partTitle: '',
+      llm: { baseURL: 'http://x', apiKey: 'k', model: 'm' },
+      contextBudget: budget,
+      resume: { signature: sig, summaries: new Map([[0, '已完成的第0段摘要']]) },
+      onProgress: (e) => events.push(e as { type: string; preview?: string }),
+      fetchImpl,
+    });
+    expect(r.sections.length).toBe(0);
+    // 第 0 块复用了检查点，没有再次请求模型
+    expect(events.some((e) => e.type === 'chunk-done' && e.preview === '已从断点恢复')).toBe(true);
+    expect(mapCalls.every((b) => !b.includes('第0段内容'))).toBe(true);
   });
 });

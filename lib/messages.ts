@@ -1,5 +1,6 @@
 /** UI ↔ Background 消息协议 */
 import type { AnalysisResult, ProgressEvent } from './summarize/types';
+import type { NoteStyle } from './summarize/style';
 import type { SubtitleSource } from './storage/db';
 import type {
   ChatSession,
@@ -56,10 +57,14 @@ export type BgRequest =
   | { type: 'connectorSyncStatus'; noteId: number }
   | { type: 'noteSaved'; noteId: number }
   | { type: 'chatGetState'; bvid: string; cid: number }
+  /** 把话题锚点立即改为当前播放进度（不再等下一次提问） */
+  | { type: 'chatUpdateTopicAnchor'; topicId: string }
   | { type: 'chatUndo'; turnId: string }
   | { type: 'chatSkip'; turnId: string }
   | { type: 'chatRerecord'; turnId: string }
-  | { type: 'chatSetAutoRecord'; bvid: string; cid: number; value: boolean };
+  | { type: 'chatSetAutoRecord'; bvid: string; cid: number; value: boolean }
+  /** 该视频（分P+风格）是否有后台分析任务在跑；面板重开时用于恢复进度视图 */
+  | { type: 'getAnalysisJob'; bvid: string; p: number; style?: NoteStyle };
 
 /** Background → Side Panel 广播（无 sendResponse） */
 export type BgBroadcast = { type: 'noteChanged'; noteId: number };
@@ -75,8 +80,12 @@ export type AnalyzePortMsg =
       force?: boolean;
       /** 无字幕时走语音转写（STT）路径而非报 no-subtitle */
       transcribe?: boolean;
+      /** 笔记风格（缺省 standard） */
+      style?: NoteStyle;
     }
-  | { type: 'cancel' };
+  | { type: 'cancel' }
+  /** 接管一个后台仍在跑的任务（面板重开 / 切回该视频）：不重启，只补发当前进度并继续转发 */
+  | { type: 'attach'; bvid: string; p: number; style?: NoteStyle };
 
 /**
  * 分析事件绑定的视频身份（C1）：终态事件全部携带，
@@ -108,7 +117,14 @@ export type AnalyzePortEvent =
       type: 'done-cached';
       result: AnalysisResult;
       subtitleSource?: SubtitleSource;
-    } & AnalyzeEventScope);
+    } & AnalyzeEventScope)
+  /**
+   * attach 没命中：任务已在「面板探测到有 job」与「发出 attach」之间结束
+   * （完成 / 出错 / 被取消），后台无 job 可接管。面板据此回落到缓存或 ready。
+   */
+  | ({ type: 'attach-miss' } & AnalyzeEventScope)
+  /** 并发已满：任务排队中（position 从 1 起） */
+  | ({ type: 'queued'; position: number } & AnalyzeEventScope);
 
 export const ANALYZE_PORT = 'bilinote-analyze';
 
@@ -127,7 +143,8 @@ export type ChatPortMsg =
       clientRequestId: string;
       toolMode: ToolMode;
       /** true = 把当前话题锚点重置为当前播放进度 */
-      updateAnchor?: boolean;
+      /** 当前选中的笔记风格：有该风格结果时优先作为上下文 */
+      style?: NoteStyle;
     }
   | { type: 'cancel' };
 

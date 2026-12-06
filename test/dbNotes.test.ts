@@ -7,6 +7,7 @@ import {
   db,
   findCoursePageId,
   getCachedSummary,
+  getLatestSummary,
   getNote,
   saveNote,
   saveNoteCAS,
@@ -144,6 +145,17 @@ describe('saveSubtitle / saveSummary 原子写（P2：无 delete→add）', () =
 
     await saveSummary({ bvid: 'BV1a', cid: 1, modelId: 'kimi/k2@https://b', result, createdAt: 3 });
     expect(await db.summaries.count()).toBe(2);
+  });
+
+  it('saveSummary 风格是独立维度：同模型不同风格并存；getLatestSummary 优先指定风格', async () => {
+    const result = { outline: [], sections: [], keyPoints: [], extensions: [], caveats: [] };
+    await saveSummary({ bvid: 'BV1s', cid: 1, modelId: 'm', style: 'standard', result, createdAt: 1 });
+    await saveSummary({ bvid: 'BV1s', cid: 1, modelId: 'm', style: 'brief', result, createdAt: 2 });
+    expect(await db.summaries.count()).toBe(2);
+    expect((await getCachedSummary('BV1s', 1, 'm', 'brief'))?.createdAt).toBe(2);
+    // 指定 missing 风格 → 退回最新任意风格
+    expect((await getLatestSummary('BV1s', 1, 'exam'))?.style).toBe('brief');
+    expect((await getLatestSummary('BV1s', 1, 'standard'))?.style).toBe('standard');
   });
 });
 

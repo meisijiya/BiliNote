@@ -43,7 +43,7 @@ flowchart LR
 2. sidepanel 连 `ANALYZE_PORT` 发 `{type:'analyze', bvid, p, force, transcribe?}`。
 3. background 查 summary 缓存（键含 `bvid + cid + Profile 名 / 模型 / baseURL`）→ 查字幕缓存（24h TTL）→ 无字幕且用户选择时才走 playurl + STT，结果以 `source:'stt'` 回写字幕缓存。
 4. `lib/summarize/pipeline.ts`：60% 上下文预算切块（块间约 30s 重叠）→ Map 并发上限 3 → Reduce SSE 流式合并 → JSON 校验，失败只修复一次。
-5. 先 `saveSummary` 再发 `done`；事件都带 `bvid + cid + p`，UI 用 `isStaleAnalyzeEvent` 丢弃迟到事件。
+5. 先 `saveSummary` 再发 `done`；事件都带 `bvid + cid + p`，UI 用 `views[bvid:cid:style]` 隔离不同视频/风格的事件。
 6. 存笔记 → `enqueueSync` 串行队列 → `syncNoteToTarget()` 按连接器 kind 路由。
 
 对话链路：`CHAT_PORT` → 冻结播放位置 → 组装上下文（±60s 字幕 + 课程结构 + ≤800 字笔记 + 最近 6 轮，6000 token 上限，受三个 privacy 开关控制）→ SSE 流式回答 → 持久化 turn → 可选 CAS 追加进笔记（最多重试 3 次）→ 15s 防抖同步。
@@ -150,7 +150,7 @@ pnpm verify:bili    # 真实网络校验 B 站链路，手动执行
 ## Testing & QA
 
 - 框架：Vitest 4，`environment: 'node'`，只收 `test/**/*.test.ts`（`vitest.config.ts`）。
-- 34 个测试文件，按领域一一对应：`test/pipeline.test.ts`、`test/dbNotes.test.ts`、`test/chatStream.test.ts`、`test/mcpConnector.test.ts` 等。新增模块就在 `test/<module>.test.ts` 补。
+- 35 个测试文件，按领域一一对应：`test/pipeline.test.ts`、`test/dbNotes.test.ts`、`test/chatStream.test.ts`、`test/mcpConnector.test.ts` 等。新增模块就在 `test/<module>.test.ts` 补。
 - 隔离手段：
   - `test/mockBrowser.ts` 提供内存版 `chrome.storage`，必须**在 `vi.mock` 工厂里动态 import**（避免 hoist 顺序问题）。
   - IndexedDB 用 `fake-indexeddb`。

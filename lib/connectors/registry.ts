@@ -13,6 +13,7 @@ import { createImaConnector } from './imaConnector';
 import { createYuqueConnector } from './yuqueConnector';
 import { createMcpConnector } from './mcpConnector';
 import { createBridgeConnector } from './bridgeConnector';
+import { createObsidianRestConnector } from './obsidianRestConnector';
 import {
   CONNECTOR_KIND_INFO,
   TENCENT_DOCS_MCP_ENDPOINT,
@@ -191,5 +192,7 @@ export function buildConnector(
       return createMcpConnector(profile, { persistAuthScheme, ...deps });
     case 'local-bridge':
       return createBridgeConnector(profile, deps);
+    case 'obsidian-rest':
+      return createObsidianRestConnector(profile, deps);
   }
 }

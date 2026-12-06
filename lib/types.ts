@@ -1,4 +1,7 @@
 /** 全局共享类型与默认值 */
+import type { NoteStyle } from './summarize/style';
+
+
 export interface UiPrefs {
   /** 当前激活的模型 Profile id */
   activeProfileId?: string;
@@ -7,6 +10,10 @@ export interface UiPrefs {
   contextBudget: number;
   /** 分析时是否附带弹幕高光作为辅助上下文（PRD F-02） */
   includeDanmaku: boolean;
+  /** 默认笔记风格（分析结果按风格并存，切换不覆盖） */
+  defaultStyle: NoteStyle;
+  /** 内容字号（px，作用于分析结果 / 可视化块 / 笔记正文 / Chat 回答） */
+  contentScale: number;
   /** 笔记保存后是否自动同步到默认知识库（PRD F-07；目标 = 当前激活的知识库连接） */
   autoSyncNotion: boolean;
   /** AI Chat 完整回答后是否自动记录到课程笔记（讨论稿 §5.6，默认开） */
@@ -23,6 +30,8 @@ export const DEFAULT_PREFS: UiPrefs = {
   theme: 'system',
   contextBudget: 8000,
   includeDanmaku: false,
+  defaultStyle: 'standard',
+  contentScale: 13,
   autoSyncNotion: true,
   chatAutoRecord: true,
   privacySendSubtitles: true,

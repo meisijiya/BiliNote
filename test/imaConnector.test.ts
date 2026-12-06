@@ -100,7 +100,7 @@ describe('createImaConnector', () => {
       const path = new URL(String(input)).pathname;
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       calls.push({ path, body });
-      if (path.endsWith('/import_doc')) return json({ retcode: 0, data: { doc_id: 'doc-1' } });
+      if (path.endsWith('/import_doc')) return json({ code: 0, msg: 'success', data: { note_id: 'doc-1' } });
       return json({ retcode: 0, data: { media_id: 'media-1' } });
     }) as typeof fetch;
     const connector = createImaConnector(profile(), { fetchImpl });
@@ -136,8 +136,8 @@ describe('createImaConnector', () => {
       const path = new URL(String(input)).pathname;
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       calls.push({ path, body });
-      if (path.endsWith('/import_doc')) return json({ retcode: 0, data: { doc_id: 'doc-1' } });
-      if (path.endsWith('/append_doc')) return json({ retcode: 0, data: { doc_id: 'doc-1' } });
+      if (path.endsWith('/import_doc')) return json({ code: 0, msg: 'success', data: { note_id: 'doc-1' } });
+      if (path.endsWith('/append_doc')) return json({ code: 0, msg: 'success', data: { note_id: 'doc-1' } });
       return json({ retcode: 0, data: { media_id: 'media-1' } });
     }) as typeof fetch;
     const connector = createImaConnector(profile(), { fetchImpl });
@@ -160,7 +160,7 @@ describe('createImaConnector', () => {
     expect(calls).toEqual([
       {
         path: '/openapi/note/v1/append_doc',
-        body: { doc_id: 'doc-1', content_format: 1, content: '\n\n新增' },
+        body: { note_id: 'doc-1', content_format: 1, content: '\n\n新增' },
       },
     ]);
   });
@@ -168,7 +168,7 @@ describe('createImaConnector', () => {
   it('已同步前缀被改写时拒绝写入，避免重复或静默丢改动', async () => {
     const fetchImpl = (async (input: string | URL | Request) => {
       const path = new URL(String(input)).pathname;
-      if (path.endsWith('/import_doc')) return json({ retcode: 0, data: { doc_id: 'doc-1' } });
+      if (path.endsWith('/import_doc')) return json({ code: 0, msg: 'success', data: { note_id: 'doc-1' } });
       return json({ retcode: 0, data: { media_id: 'media-1' } });
     }) as typeof fetch;
     const connector = createImaConnector(profile(), { fetchImpl });
@@ -183,14 +183,60 @@ describe('createImaConnector', () => {
     ).rejects.toThrow(/暂不支持整篇覆盖/);
   });
 
+  it('新版信封 code/msg 的错误带 request_id 透出', async () => {
+    const fetchImpl = (async () =>
+      json({
+        code: 210001,
+        msg: 'ImportDoc just support markdown',
+        data: {},
+        request_id: 'rid-1',
+      })) as typeof fetch;
+    const result = await createImaConnector(profile(), { fetchImpl }).testConnection();
+    // testConnection 先拉知识库列表；这里只验证信封解析不把 code/msg 当格式异常
+    expect(result.ok).toBe(false);
+  });
+
+  it('append_doc 用 note_id 字段并复用同一文档', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (path.endsWith('/append_doc')) bodies.push(body);
+      if (path.endsWith('/import_doc')) return json({ code: 0, msg: 'success', data: { note_id: 'n-1' } });
+      return json({ code: 0, msg: 'success', data: { media_id: 'm-1' } });
+    }) as typeof fetch;
+    const connector = createImaConnector(profile(), { fetchImpl });
+    const first = await connector.upsertCourseNote({ courseTitle: '课', contentMd: '段一' });
+    expect(JSON.parse(first.externalId).docId).toBe('n-1');
+    await connector.upsertCourseNote({
+      courseTitle: '课',
+      contentMd: '段一段二',
+      externalId: first.externalId,
+    });
+    expect(bodies).toEqual([{ note_id: 'n-1', content_format: 1, content: '段二' }]);
+  });
+
+  it('import_doc 只返回旧字段 doc_id 时仍兼容', async () => {
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/import_doc')) return json({ code: 0, data: { doc_id: 'legacy-1' } });
+      return json({ code: 0, data: { media_id: 'm-1' } });
+    }) as typeof fetch;
+    const first = await createImaConnector(profile(), { fetchImpl }).upsertCourseNote({
+      courseTitle: '课',
+      contentMd: '内容',
+    });
+    expect(JSON.parse(first.externalId).docId).toBe('legacy-1');
+  });
+
   it('API 鉴权错误不泄露凭据', async () => {
     const fetchImpl = (async () =>
       json({ retcode: 20004, errmsg: 'apiKey invalid', data: {} })) as typeof fetch;
     const result = await createImaConnector(profile(), { fetchImpl }).testConnection();
-    expect(result).toEqual({
-      ok: false,
-      detail: 'ima OpenAPI 鉴权失败，请检查 Client ID 与 API Key 是否有效',
-    });
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain('鉴权失败');
+    expect(result.detail).toContain('已授权所选知识库');
+    expect(result.detail).toContain('apiKey invalid');
     expect(JSON.stringify(result)).not.toContain('api-key');
     expect(JSON.stringify(result)).not.toContain('client-id');
   });

@@ -1,6 +1,58 @@
 /** 分析结果 → Markdown（用于「存为笔记」，F-05）。时间戳保持 mm:ss 纯文本。 */
 import { formatTimestamp } from '../types';
-import type { AnalysisResult, ExtensionItem } from './types';
+import type { AnalysisResult, ExtensionItem, VisualBlock } from './types';
+
+/** GFM 表格单元格转义：竖线会拆列，换行会断行 */
+function cell(text: string): string {
+  return text.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+}
+
+/** 选择比正文里最长反引号串更长的围栏，避免提前闭合 */
+function codeFence(body: string): string {
+  const longest = (body.match(/`+/g) ?? []).reduce((n, m) => Math.max(n, m.length), 0);
+  return '`'.repeat(Math.max(3, longest + 1));
+}
+
+/** 可视化块 → Markdown 等价文字（外部同步只认 Markdown，块信息以列表形式保留） */
+function blockLines(b: VisualBlock): string[] {
+  const title = b.title ? `**${b.title}**：` : '';
+  const time = b.time !== undefined ? `（${formatTimestamp(b.time)}）` : '';
+  switch (b.type) {
+    case 'timeline':
+      return (b.items ?? []).map((it) => `- ${it}`);
+    case 'steps':
+      return [`- ${title}${(b.items ?? []).join(' → ')}${time}`];
+    case 'flow':
+      return [`- ${title}${(b.items ?? []).join(' → ')}${time}`];
+    case 'table': {
+      const headers = b.headers ?? [];
+      const rows = b.rows ?? [];
+      const out = [`- ${title}${time}`.trim()];
+      out.push(`  | ${headers.map(cell).join(' | ')} |`);
+      out.push(`  | ${headers.map(() => '---').join(' | ')} |`);
+      for (const r of rows) out.push(`  | ${r.map(cell).join(' | ')} |`);
+      return out;
+    }
+    case 'quiz':
+      return [`- ${title}${time}`.trim(), `  - 答案：${b.body ?? ''}`];
+    case 'checklist':
+      return (b.items ?? []).map((it) => `- [ ] ${it}`);
+    case 'compare': {
+      const rows = Math.max(b.left?.length ?? 0, b.right?.length ?? 0);
+      const out = [`- ${title}${time}`.trim()];
+      for (let i = 0; i < rows; i++) {
+        out.push(`  - ${b.left?.[i] ?? '—'} ↔ ${b.right?.[i] ?? '—'}`);
+      }
+      return out;
+    }
+    case 'code': {
+      const fence = codeFence(b.body ?? '');
+      return [`- ${title}${time}`.trim(), fence + (b.lang ?? ''), b.body ?? '', fence];
+    }
+    default:
+      return [`- ${title}${b.body ?? ''}${time}`];
+  }
+}
 
 /** 笔记元信息头（可选；保持单参调用兼容） */
 export interface NoteMeta {
@@ -65,6 +117,9 @@ export function analysisToMarkdown(result: AnalysisResult, meta?: NoteMeta): str
       );
       for (const p of s.points) {
         lines.push(`- ${p}`);
+      }
+      for (const b of s.blocks ?? []) {
+        lines.push(...blockLines(b));
       }
       lines.push('');
     }

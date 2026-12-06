@@ -81,6 +81,7 @@ function genToken(): string {
 function kindIcon(kind: ConnectorKind) {
   if (kind === 'notion') return <NotebookPenIcon size={14} />;
   if (kind === 'local-bridge' || kind === 'local-mcp') return <SaveIcon size={14} />;
+  if (kind === 'obsidian-rest') return <SaveIcon size={14} />;
   return <CloudUploadIcon size={14} />;
 }
 
@@ -99,8 +100,17 @@ function presetOfProfile(p: ConnectorProfile): ConnectorPreset {
       return byId(p.config.authScheme === 'none' ? 'feishu-docs' : 'tencent-docs');
     case 'custom-mcp':
       return byId('custom-mcp');
-    case 'local-bridge':
+    case 'obsidian-rest':
       return byId('obsidian');
+    case 'local-bridge':
+      return {
+        id: 'legacy-obsidian-bridge',
+        kind: 'local-bridge',
+        label: 'Obsidian Bridge（Legacy）',
+        status: 'stable',
+        defaultName: 'Obsidian Vault（Bridge）',
+        desc: '旧版 profile：经本机 bridge 写入 Vault；新配置请改用 Local REST API',
+      };
     case 'local-mcp':
       return {
         id: 'legacy-local-mcp',
@@ -357,7 +367,7 @@ function ImaConfigForm({
   onCancel,
 }: {
   profile?: ConnectorProfile;
-  onDone: () => Promise<void>;
+  onDone: (message?: string) => Promise<void>;
   onCancel: () => void;
 }) {
   const preset = CONNECTOR_PRESETS.find((item) => item.id === 'ima')!;
@@ -473,7 +483,7 @@ function ImaConfigForm({
       }
       await requestOriginQuiet([`${IMA_API_ORIGIN}/*`]);
       await saveConnectorProfile(buildProfile());
-      await onDone();
+      await onDone(profile ? '已保存连接配置' : '已添加连接');
     } catch (e) {
       setMsg({ kind: 'err', text: (e as Error).message });
     } finally {
@@ -589,7 +599,7 @@ function YuqueConfigForm({
   onCancel,
 }: {
   profile?: ConnectorProfile;
-  onDone: () => Promise<void>;
+  onDone: (message?: string) => Promise<void>;
   onCancel: () => void;
 }) {
   const preset = CONNECTOR_PRESETS.find((item) => item.id === 'yuque')!;
@@ -708,7 +718,7 @@ function YuqueConfigForm({
       }
       await requestYuqueOrigin();
       await saveConnectorProfile(buildProfile());
-      await onDone();
+      await onDone(profile ? '已保存连接配置' : '已添加连接');
     } catch (e) {
       setMsg({ kind: 'err', text: (e as Error).message });
     } finally {
@@ -837,7 +847,7 @@ function ConnectorForm({
 }: {
   preset: ConnectorPreset;
   profile?: ConnectorProfile;
-  onDone: () => Promise<void>;
+  onDone: (message?: string) => Promise<void>;
   onCancel: () => void;
 }) {
   const defaultPort =
@@ -851,11 +861,19 @@ function ConnectorForm({
   );
   const [token, setToken] = useState(String(profile?.config.token ?? ''));
   const [port, setPort] = useState(String(profile?.config.port ?? defaultPort));
+  const [restUrl, setRestUrl] = useState(
+    String(profile?.config.baseUrl ?? 'http://127.0.0.1:27123'),
+  );
+  const [restKey, setRestKey] = useState(String(profile?.config.apiKey ?? ''));
+  const [vaultFolder, setVaultFolder] = useState(
+    String(profile?.config.folder ?? 'BiliNote'),
+  );
   const [msg, setMsg] = useState<Msg>(null);
   const [busy, setBusy] = useState(false);
 
   const isRemote = preset.kind === 'remote-mcp' || preset.kind === 'custom-mcp';
   const isLocal = preset.kind === 'local-bridge' || preset.kind === 'local-mcp';
+  const isObsidianRest = preset.kind === 'obsidian-rest';
   // 飞书个人 MCP 的凭据内嵌在 URL 路径里，没有独立 Token 字段
   const showToken = preset.id !== 'feishu-docs';
 
@@ -886,6 +904,13 @@ function ConnectorForm({
       if (!Number.isInteger(n) || n < 1 || n > 65535) return '端口必须是 1–65535 的整数';
       if (!token.trim()) return '请填写 bridge token（或点击「生成随机 token」）';
     }
+    if (isObsidianRest) {
+      if (!restUrl.trim()) return '请填写 Local REST API 地址';
+      if (!/^http:\/\/127\.0\.0\.1(:\d+)?\/?$/.test(restUrl.trim())) {
+        return '请使用 http://127.0.0.1:<端口>（插件 HTTPS 端口是自签名证书，浏览器会拒绝）';
+      }
+      if (!restKey.trim()) return '请填写 Obsidian API Key';
+    }
     return null;
   };
 
@@ -898,6 +923,13 @@ function ConnectorForm({
         return { endpoint: endpoint.trim(), authScheme: 'none' };
       case 'custom-mcp':
         return { endpoint: endpoint.trim(), ...(token.trim() ? { token: token.trim() } : {}) };
+      case 'obsidian': {
+        return {
+          baseUrl: restUrl.trim(),
+          apiKey: restKey.trim(),
+          folder: vaultFolder.trim() || 'BiliNote',
+        };
+      }
       default:
         return { port: Number(port) || defaultPort, token: token.trim() };
     }
@@ -946,8 +978,11 @@ function ConnectorForm({
       if (isLocal) {
         await requestOriginQuiet(['http://127.0.0.1/*', 'http://localhost/*']);
       }
+      if (isObsidianRest) {
+        await requestOriginQuiet(['http://127.0.0.1/*', 'http://localhost/*']);
+      }
       await saveConnectorProfile(buildProfile());
-      await onDone();
+      await onDone(profile ? '已保存连接配置' : '已添加连接');
     } catch (e) {
       setMsg({ kind: 'err', text: (e as Error).message });
     } finally {
@@ -1032,6 +1067,45 @@ function ConnectorForm({
               仅允许公网 HTTPS 端点；localhost / 内网地址会被安全策略拦截。保存时将申请该域名的访问权限。
             </p>
           )}
+        </>
+      )}
+
+      {isObsidianRest && (
+        <>
+          <label className="block text-xs font-medium text-ink-2 dark:text-ink-2-dark">
+            Local REST API 地址
+            <Input
+              className="mt-1 font-mono"
+              placeholder="http://127.0.0.1:27123"
+              value={restUrl}
+              onChange={(e) => setRestUrl(e.target.value)}
+            />
+          </label>
+          <label className="block text-xs font-medium text-ink-2 dark:text-ink-2-dark">
+            API Key
+            <Input
+              className="mt-1 font-mono"
+              type="password"
+              placeholder="Obsidian → 设置 → Local REST API → API Key"
+              value={restKey}
+              onChange={(e) => setRestKey(e.target.value)}
+            />
+          </label>
+          <label className="block text-xs font-medium text-ink-2 dark:text-ink-2-dark">
+            Vault 内文件夹
+            <Input
+              className="mt-1 font-mono"
+              placeholder="BiliNote"
+              value={vaultFolder}
+              onChange={(e) => setVaultFolder(e.target.value)}
+            />
+          </label>
+          <p className="text-xs text-ink-2 dark:text-ink-2-dark">
+            准备：Obsidian 安装社区插件「Local REST API」并启用 →
+            设置里开启「Enable Non-encrypted (HTTP) Server」（默认端口 27123）→
+            复制 API Key 粘贴到这里。扩展直接写入 Vault，无需再开 CMD。
+            HTTPS 端口 27124 用自签证书，浏览器会拒绝，请用 HTTP。
+          </p>
         </>
       )}
 
@@ -1170,6 +1244,8 @@ export default function ConnectorsSection() {
     setActiveId(id);
   };
 
+  const [notice, setNotice] = useState('');
+
   const onTest = async (p: ConnectorProfile) => {
     setBusyId(p.id);
     try {
@@ -1193,12 +1269,14 @@ export default function ConnectorsSection() {
     await removeConnectorProfile(p.id);
     if (p.kind === 'notion') await clearNotionConfig();
     if (editingId === p.id) setEditingId(null);
+    setNotice(`已移除连接「${p.name}」`);
     await reload();
   };
 
-  const onFormDone = async () => {
+  const onFormDone = async (message?: string) => {
     setAdding(null);
     setEditingId(null);
+    if (message) setNotice(message);
     await reload();
   };
 
@@ -1210,6 +1288,9 @@ export default function ConnectorsSection() {
     <section className="space-y-3">
       <Card>
         <SectionTitle icon={<DatabaseIcon />} title="知识库连接" />
+        {notice && (
+          <p className="mb-3 text-xs text-emerald-700 dark:text-emerald-300">{notice}</p>
+        )}
         <p className="mb-3 text-xs text-ink-2 dark:text-ink-2-dark">
           Notion 只是内置预设之一；内置 7 个连接预设（ima / 语雀 / 在线文档 / 自定义 MCP / Obsidian），默认写入目标单选。
         </p>

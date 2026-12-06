@@ -22,6 +22,7 @@ import {
   type VideoContextInfo,
 } from '../../lib/messages';
 import type { ChatTurn, ToolMode } from '../../lib/chat';
+import type { NoteStyle } from '../../lib/summarize';
 
 interface Generating {
   clientRequestId: string;
@@ -60,13 +61,16 @@ export default function ChatView(props: {
   flushDraft: () => Promise<void>;
   onSeek: (seconds: number) => void;
   onOpenNotes: (noteId?: number) => void;
+  /** 当前选中的笔记风格：优先作为回答上下文 */
+  style: NoteStyle;
 }) {
   const { ctx, chatState } = props;
   const [input, setInput] = useState('');
   const [toolMode, setToolMode] = useState<ToolMode>('auto');
   const [generating, setGenerating] = useState<Generating | null>(null);
   const [currentTopicId, setCurrentTopicId] = useState<string | null>(null);
-  const [updateAnchorNext, setUpdateAnchorNext] = useState(false);
+  /** 锚点更新反馈（短暂展示） */
+  const [anchorNotice, setAnchorNotice] = useState('');
   const [toast, setToast] = useState<WrittenToast | null>(null);
   const [error, setError] = useState('');
   const [toolNotice, setToolNotice] = useState<string | null>(null);
@@ -134,8 +138,6 @@ export default function ChatView(props: {
 
     const port = browser.runtime.connect({ name: CHAT_PORT });
     portRef.current = port;
-    const anchorFlag = updateAnchorNext;
-    setUpdateAnchorNext(false);
 
     port.onMessage.addListener((e: ChatPortEvent) => {
       switch (e.type) {
@@ -207,8 +209,29 @@ export default function ChatView(props: {
       question,
       clientRequestId,
       toolMode,
-      updateAnchor: anchorFlag || undefined,
+      style: props.style,
     });
+  };
+
+  /** 立即更新话题锚点（不等下一次提问），成功后刷新左侧时间 */
+  const updateAnchor = async () => {
+    if (!currentTopicId) return;
+    try {
+      const resp = (await browser.runtime.sendMessage({
+        type: 'chatUpdateTopicAnchor',
+        topicId: currentTopicId,
+      })) as { ok: boolean; error?: string };
+      if (!resp?.ok) {
+        setAnchorNotice(resp?.error ?? '更新失败');
+      } else {
+        setAnchorNotice('锚点已更新到当前进度');
+        void reloadChatState();
+      }
+      setTimeout(() => setAnchorNotice(''), 2500);
+    } catch {
+      setAnchorNotice('更新失败');
+      setTimeout(() => setAnchorNotice(''), 2500);
+    }
   };
 
   const cancel = () => {
@@ -331,8 +354,8 @@ export default function ChatView(props: {
             <TimestampLink seconds={currentTopic.anchorTime} onSeek={props.onSeek} />
             <button
               type="button"
-              onClick={() => setUpdateAnchorNext(true)}
-              title="下次提问以当前播放进度为锚点"
+              onClick={() => void updateAnchor()}
+              title="立即把话题锚点改为当前播放进度"
               className="flex shrink-0 items-center gap-1 text-xs text-ink-2 dark:text-ink-2-dark hover:text-brand-500 dark:hover:text-brand-300 transition-colors cursor-pointer"
             >
               <ClockIcon size={12} />
@@ -353,7 +376,7 @@ export default function ChatView(props: {
 
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] text-ink-3 dark:text-ink-3-dark">
-          {updateAnchorNext ? '下次提问将锚定到当前播放进度' : '自动记录问答到课程笔记'}
+          {anchorNotice || '自动记录问答到课程笔记'}
         </span>
         <Switch
           checked={session?.autoRecord ?? true}

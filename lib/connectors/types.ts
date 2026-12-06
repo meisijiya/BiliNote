@@ -14,7 +14,8 @@ export type ConnectorKind =
   | 'remote-mcp'
   | 'custom-mcp'
   | 'local-bridge'
-  | 'local-mcp';
+  | 'local-mcp'
+  | 'obsidian-rest';
 
 /** stable = 官方预设/成熟路径；beta = 能力以端点实际返回为准；custom = 用户自建端点 */
 export type ConnectorStatus = 'stable' | 'beta' | 'custom';
@@ -128,6 +129,12 @@ export const CONNECTOR_KIND_INFO: Record<
     defaultName: 'Obsidian Vault',
     desc: '经本机 bridge 写入 Obsidian Vault，Markdown 文件保留在本地',
   },
+  'obsidian-rest': {
+    label: 'Obsidian',
+    status: 'stable',
+    defaultName: 'Obsidian Vault',
+    desc: '官方 Local REST API 插件：插件内配置地址与 API Key，直接写入 Vault，无需 CMD',
+  },
   'local-mcp': {
     label: 'Local MCP（Legacy）',
     status: 'beta',
@@ -146,7 +153,8 @@ export interface ConnectorPreset {
     | 'custom-mcp'
     | 'obsidian'
     | 'yuque'
-    | 'legacy-local-mcp';
+    | 'legacy-local-mcp'
+    | 'legacy-obsidian-bridge';
   kind: ConnectorKind;
   label: string;
   status: ConnectorStatus;
@@ -198,11 +206,11 @@ export const CONNECTOR_PRESETS: ConnectorPreset[] = [
   },
   {
     id: 'obsidian',
-    kind: 'local-bridge',
+    kind: 'obsidian-rest',
     label: 'Obsidian',
     status: 'stable',
-    defaultName: 'Obsidian Vault',
-    desc: '经本机 bridge 写入 Obsidian Vault，Markdown 文件保留在本地',
+    defaultName: 'Obsidian Vault（Local REST API）',
+    desc: '装一次 Obsidian 社区插件 Local REST API，扩展里填地址与 Key 即可，无需 CMD',
   },
   {
     id: 'yuque',

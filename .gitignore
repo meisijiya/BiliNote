@@ -16,3 +16,7 @@ node_modules/
 *.log
 .idea/
 .vscode/
+# 验收用浏览器 profile / 扩展副本（必须放仓库外；遗留会让 Tailwind 扫描到外部 CSS）
+vprof*/
+vext*/
+verify*/

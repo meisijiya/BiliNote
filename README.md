@@ -12,8 +12,8 @@
 [![WXT](https://img.shields.io/badge/framework-WXT-ff7a1a?style=flat-square)](https://wxt.dev/)
 [![TypeScript](https://img.shields.io/badge/language-TypeScript-3178c6?style=flat-square)](https://www.typescriptlang.org/)
 [![Manifest](https://img.shields.io/badge/manifest-MV3-4285f4?style=flat-square)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
-[![Release](https://img.shields.io/github/v/release/AliceDel66/BiliNote?include_prereleases&style=flat-square&label=release&color=8b5cf6)](https://github.com/AliceDel66/BiliNote/releases)
-[![GitHub Stars](https://img.shields.io/github/stars/AliceDel66/BiliNote?style=flat-square&color=10b981)](https://github.com/AliceDel66/BiliNote/stargazers)
+[![Release](https://img.shields.io/github/v/release/meisijiya/BiliNote?include_prereleases&style=flat-square&label=release&color=8b5cf6)](https://github.com/meisijiya/BiliNote/releases)
+[![GitHub Stars](https://img.shields.io/github/stars/meisijiya/BiliNote?style=flat-square&color=10b981)](https://github.com/meisijiya/BiliNote/stargazers)
 
 **简体中文** · [English](README.en.md)
 
@@ -263,7 +263,7 @@ flowchart TD
 | **腾讯文档（Beta）** | 官方 Remote MCP；原始 `Authorization` Token | 工具能力与参数由端点返回结果映射 |
 | **飞书文档（Beta）** | 个人 Remote MCP URL，URL 本身作为凭据 | 工具能力与参数由端点返回结果映射 |
 | **Custom Remote MCP** | 公网 HTTPS MCP；`initialize → tools/list → tools/call` | 保存时静态拦截 loopback、常见私网字面地址和明文 HTTP；按精确 origin 申请权限 |
-| **Obsidian** | 本机 Markdown Bridge 写入 Vault 内 `BiliNote/` 目录 | Bridge 只监听 `127.0.0.1`，要求 Bearer Token 和 root 路径 containment |
+| **Obsidian** | 官方社区插件 Local REST API，扩展直接写入 Vault 内 `BiliNote/` 目录 | 需在 Obsidian 开启 HTTP 端口（默认 `27123`）；HTTPS `27124` 使用自签证书，浏览器会拒绝 |
 | **语雀（Beta）** | 官方 OpenAPI；Token 鉴权后选择目标知识库，首次新建 Markdown 文档，后续整篇更新 | 当前仅支持 `yuque.com` 官方云域名；目录写入失败时文档仍会保留，可在语雀内手动编排 |
 
 MCP 写入会从工具名和常见参数名推断 `create`、`append` 或 `update` 能力，因此 Remote MCP 预设属于适配层，不等于任意 MCP Server 都能无配置工作。
@@ -338,14 +338,22 @@ Chat 提供三个逐源开关：课程内容、当前笔记摘录、播放元信
 
 ## 快速开始
 
-### 安装 v0.1.1 发布包
+### 以本地插件方式安装（当前分发方式）
 
-1. 从 [BiliNote v0.1.1 GitHub Release](https://github.com/AliceDel66/BiliNote/releases/tag/v0.1.1) 下载 `bilinote-0.1.1-chrome.zip` 并解压；
-2. 打开 `chrome://extensions`，启用“开发者模式”；
-3. 点击“加载已解压的扩展程序”，选择解压目录；
-4. 打开 BiliNote Options，配置自己的模型 API，以及可选的语音转写与知识库连接。
+暂不上架 Chrome Web Store。从 Git 仓库获取源码，构建后加载产物目录：
 
-当前是未上架 Chrome Web Store 的 pre-alpha 开发者包。升级时先解压新版本，再在扩展管理页重新加载对应目录；配置与本地数据仍由浏览器扩展存储管理。
+```bash
+git clone https://github.com/meisijiya/BiliNote.git
+cd BiliNote
+pnpm install
+pnpm build
+```
+
+1. 打开 `chrome://extensions`，启用“开发者模式”；
+2. 点击“加载已解压的扩展程序”，选择仓库下的 `.output/chrome-mv3`；
+3. 打开 BiliNote Options，配置自己的模型 API，以及可选的语音转写与知识库连接。
+
+`.output/` 是构建产物，不随仓库提交；克隆后必须先在本地执行 `pnpm build`。升级时拉取新代码、重新 `pnpm build`，再在扩展管理页点击“重新加载”；配置与本地数据仍由浏览器扩展存储管理。
 
 ### 前置条件
 
@@ -358,7 +366,7 @@ Chat 提供三个逐源开关：课程内容、当前笔记摘录、播放元信
 ### 从源码运行
 
 ```bash
-git clone https://github.com/AliceDel66/BiliNote.git
+git clone https://github.com/meisijiya/BiliNote.git
 cd BiliNote
 pnpm install
 pnpm compile
@@ -411,18 +419,19 @@ pnpm build
 
 你已有的 **MiniMax / Kimi / DeepSeek / 小米 token 不能用于语音转写**——它们都不提供 OpenAI 兼容的 `/audio/transcriptions` 端点（DeepSeek 纯文本；Kimi 的 Kimi-Audio 为开源自部署模型、平台无托管转写 API；MiniMax 公开 API 以 TTS 为主；小米无公开 STT API）。它们继续用作课程分析与答疑（Kimi 同时负责联网搜索）正合适；转写单独配一家即可。
 
-### 连接 Obsidian 或本地 Markdown
+### 连接 Obsidian
 
-Bridge 需要 Node.js 20 或更高版本，只监听本机：
+扩展直接通过 Obsidian 官方社区插件 [Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api) 写入，不需要另外启动脚本：
+
+1. 在 Obsidian 中安装并启用社区插件 **Local REST API**；
+2. 插件设置里开启 **Enable Non-encrypted (HTTP) Server**，默认端口 `27123`；
+3. 复制插件生成的 API Key；
+4. 在 BiliNote Options → 知识库连接 → Obsidian，填入 `http://127.0.0.1:27123`、API Key 与 Vault 内文件夹（默认 `BiliNote`），点击“测试连接”后保存。
+
+HTTPS 端口 `27124` 使用自签证书，浏览器扩展无法忽略证书错误，因此这里只支持 HTTP 回环地址。旧的 Markdown Bridge 仍保留在仓库中供命令行使用，但不再是 Obsidian 的默认配置方式：
 
 ```bash
 node scripts/bridge.mjs --root "/absolute/path/to/your/vault"
-```
-
-如果省略 `--token`，Bridge 会生成一次性 Token 并打印。把端口和 Token 填入 Options 的 Obsidian 连接。查看完整参数与 stdio MCP 代理方式：
-
-```bash
-node scripts/bridge.mjs --help
 ```
 
 ## 开发参考
@@ -484,7 +493,7 @@ BiliNote/
 
 Bug 报告、文档修正、测试、连接器适配和代码贡献都欢迎。
 
-1. 先搜索现有 [Issues](https://github.com/AliceDel66/BiliNote/issues)，较大改动先说明问题、用户结果和边界；
+1. 先搜索现有 [Issues](https://github.com/meisijiya/BiliNote/issues)，较大改动先说明问题、用户结果和边界；
 2. 从 `main` 创建聚焦分支，避免把无关重构混入同一 PR；
 3. 核心逻辑变化需要补测试，网络适配需要覆盖成功、鉴权、超时、协议错误和凭据脱敏；
 4. 提交前至少运行 `pnpm compile` 与 `pnpm test`；涉及 Manifest 或打包时再运行 `pnpm build`；
@@ -504,6 +513,6 @@ BiliNote 是独立社区开源项目。除上文明确标注的赞助关系外�
 
 **让“看过”变成“理解过、记录过、还能找回来”。**
 
-[提交 Issue](https://github.com/AliceDel66/BiliNote/issues/new) · [查看源码](https://github.com/AliceDel66/BiliNote) · [English](README.en.md)
+[提交 Issue](https://github.com/meisijiya/BiliNote/issues/new) · [查看源码](https://github.com/meisijiya/BiliNote) · [English](README.en.md)
 
 </div>
