@@ -398,7 +398,7 @@ export default function App() {
   const onExport = async () => {
     setDataBusy(true);
     try {
-      const [videos, subtitles, summaries, notes, noteVersions, notionMappings, chatSessions, chatTopics, chatTurns, connectorSync, prefs] =
+      const [videos, subtitles, summaries, notes, noteVersions, notionMappings, chatSessions, chatTopics, chatTurns, connectorSync, studyEvents, prefs] =
         await Promise.all([
           db.videos.toArray(),
           db.subtitles.toArray(),
@@ -410,12 +410,13 @@ export default function App() {
           db.chatTopics.toArray(),
           db.chatTurns.toArray(),
           db.connectorSync.toArray(),
+          db.studyEvents.toArray(),
           getPrefs(),
         ]);
       const payload = {
         app: 'bilinote',
         exportedAt: new Date().toISOString(),
-        tables: { videos, subtitles, summaries, notes, noteVersions, notionMappings, chatSessions, chatTopics, chatTurns, connectorSync },
+        tables: { videos, subtitles, summaries, notes, noteVersions, notionMappings, chatSessions, chatTopics, chatTurns, connectorSync, studyEvents },
         prefs,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], {

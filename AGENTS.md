@@ -62,7 +62,7 @@ flowchart LR
 | `lib/storage/` | `db.ts`（Dexie schema、缓存、CAS 笔记、同步映射）+ `settings.ts`（chrome.storage 配置） |
 | `lib/connectors/` | 连接器注册表/迁移、`KnowledgeConnector` 契约、各 kind 实现、SSRF/host 校验 |
 | `lib/notion/` | Notion 专用客户端与 Markdown 转换（连接器里的特例路径） |
-| `lib/stats/` | 本地学习统计聚合 |
+| `lib/stats/` | 本地学习统计聚合（事件来源为只增不删的 Dexie `studyEvents` 表） |
 | `components/` | 共享 UI：Markdown 预览、Tabs、时间戳链接、图标 |
 | `test/` | Vitest 用例、`mockBrowser.ts`、`fixtures/` |
 | `scripts/` | `bridge.mjs`、`verify-bili.mjs`、`check-playurl.mjs`（后两个打真实 B 站，手动用） |

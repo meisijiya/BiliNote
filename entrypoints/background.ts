@@ -51,6 +51,7 @@ import {
   NoteRevConflict,
   saveSubtitle,
   saveSummary,
+  recordStudyEvent,
   saveNotionMapping,
   saveConnectorSync,
   upsertVideo,
@@ -650,6 +651,12 @@ async function handleChatAsk(
     // 6. 完成：剥离可能的思考过程（推理型模型常见）后持久化 Turn → 自动记录（§5.6）
     const { answer: finalAnswer } = stripThinking(answer);
     await updateTurn(turn.id, { answerMd: finalAnswer, status: 'done' });
+    await recordStudyEvent({
+      key: `qa:${turn.id}`,
+      kind: 'qa',
+      bvid: session.bvid,
+      cid: session.cid,
+    });
 
     // C2：先出笔记写入结果（成功 / 失败 / 跳过无事件），answer-done 永远最后
     if (prefs.chatAutoRecord && session.autoRecord) {
@@ -1076,6 +1083,12 @@ function launchJob(job: AnalysisJob): void {
           style: style as NoteStyle,
           result,
           createdAt: Date.now(),
+        });
+        await recordStudyEvent({
+          key: `analyze:${raw.bvid}:${cid}`,
+          kind: 'analyze',
+          bvid: raw.bvid,
+          cid,
         });
       } catch (saveErr) {
         emitScoped({

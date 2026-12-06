@@ -113,15 +113,17 @@ export function computeStats(
     }
     set.add(s.cid);
   }
-  const analyzedParts = [...analyzedCidByVideo.values()].reduce((n, s) => n + s.size, 0);
-
-  // ---- 累计学习时长：已分析 cid 的分 P 时长（cid 不在视频 parts 里则无法计时，计 0）----
+  // 只统计 videos.parts 中真实存在的 cid：视频行被删或 cid 对不上时不计入，
+  // 与课程进度共用同一口径（否则总数里有、进度列表里没有）
+  let analyzedParts = 0;
   let coveredSeconds = 0;
   for (const v of videos) {
     const set = analyzedCidByVideo.get(v.bvid);
     if (!set) continue;
     for (const p of v.parts) {
-      if (set.has(p.cid)) coveredSeconds += p.duration;
+      if (!set.has(p.cid)) continue;
+      analyzedParts += 1;
+      coveredSeconds += p.duration;
     }
   }
 

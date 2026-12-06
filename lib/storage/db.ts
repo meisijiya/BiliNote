@@ -123,6 +123,7 @@ export const db = new Dexie('bilinote') as Dexie & {
   chatTurns: EntityTable<ChatTurn, 'id'>;
   connectorSync: EntityTable<ConnectorSyncRow, 'id'>;
   analysisChunks: EntityTable<AnalysisChunkRow, 'id'>;
+  studyEvents: EntityTable<StudyEventRow, 'id'>;
 };
 
 db.version(1).stores({
@@ -151,6 +152,11 @@ db.version(6).stores({
   analysisChunks: '++id, bvid, [bvid+cid], &[bvid+cid+signature+index]',
 });
 
+// v7：学习事件独立成表（只增不删），历史不再随笔记/缓存删除而回退
+db.version(7).stores({
+  studyEvents: '++id, &key, day, kind, bvid, [day+kind]',
+});
+
 // v5：分析结果缓存增加笔记风格维度（缓存键 [bvid+cid+modelId+style]）；
 // 旧行迁移补 style='standard'，保证旧缓存仍能按新键命中。
 db.version(5)
@@ -166,6 +172,75 @@ db.version(5)
         row.style = row.style ?? 'standard';
       }),
   );
+
+// ---------- 学习事件 ----------
+
+/** 记录一条学习事件；key 相同则忽略（幂等，重复分析同分 P 不重复计数） */
+export async function recordStudyEvent(
+  input: Omit<StudyEventRow, 'id' | 'day' | 'createdAt'> & { createdAt?: number },
+): Promise<void> {
+  const createdAt = input.createdAt ?? Date.now();
+  const day = dayKeyOf(createdAt);
+  try {
+    await db.studyEvents.add({ ...input, day, createdAt });
+  } catch (e) {
+    // 唯一键冲突是幂等的正常路径；其他失败必须暴露，否则统计会静默缺数据
+    if ((e as Error).name !== 'ConstraintError') {
+      console.warn('[bilinote] 记录学习事件失败', input.key, e);
+    }
+  }
+}
+
+function dayKeyOf(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate(),
+  ).padStart(2, '0')}`;
+}
+
+/** 事件表为空时的一次性回填：把当前存量数据补成事件（之后不再依赖存量） */
+export async function backfillStudyEvents(): Promise<void> {
+  if ((await db.studyEvents.count()) > 0) return;
+  const [summaries, notes, turns, topics, sessions] = await Promise.all([
+    db.summaries.toArray(),
+    db.notes.toArray(),
+    db.chatTurns.toArray(),
+    db.chatTopics.toArray(),
+    db.chatSessions.toArray(),
+  ]);
+  const bvidByTopic = new Map(
+    topics.map((t) => [t.id, sessions.find((s) => s.id === t.sessionId)?.bvid] as const),
+  );
+  for (const s of summaries) {
+    await recordStudyEvent({
+      key: `analyze:${s.bvid}:${s.cid}`,
+      kind: 'analyze',
+      bvid: s.bvid,
+      cid: s.cid,
+      createdAt: s.createdAt,
+    });
+  }
+  for (const n of notes) {
+    if (!n.id) continue;
+    await recordStudyEvent({
+      key: `note:${n.id}`,
+      kind: 'note',
+      bvid: n.bvid,
+      cid: n.cid,
+      createdAt: n.createdAt,
+    });
+  }
+  for (const t of turns) {
+    if (t.status !== 'done') continue;
+    const bvid = bvidByTopic.get(t.topicId);
+    await recordStudyEvent({
+      key: `qa:${t.id}`,
+      kind: 'qa',
+      ...(bvid ? { bvid } : {}),
+      createdAt: t.createdAt,
+    });
+  }
+}
 
 // ---------- 便捷读写 ----------
 
@@ -240,6 +315,19 @@ export async function saveSummary(row: Omit<SummaryRow, 'id'>): Promise<void> {
       .first();
     await db.summaries.put({ ...row, style, id: old?.id });
   });
+}
+
+/** 只增不删的学习事件：用于统计，删笔记/缓存不会回溯性抹掉历史 */
+export interface StudyEventRow {
+  id?: number;
+  /** 本地时区 'YYYY-MM-DD'，统计按日分桶 */
+  day: string;
+  kind: 'analyze' | 'note' | 'qa';
+  bvid?: string;
+  cid?: number;
+  /** 去重键：同一来源同一对象只记一次（如 analyze:bvid:cid） */
+  key: string;
+  createdAt: number;
 }
 
 export interface AnalysisChunkRow {
@@ -324,6 +412,7 @@ export async function createNote(
   };
   const id = (await db.notes.add(row)) as number;
   await db.noteVersions.add({ noteId: id, contentMd: row.contentMd, createdAt: now });
+  await recordStudyEvent({ key: `note:${id}`, kind: 'note', bvid: row.bvid, cid: row.cid });
   return { ...row, id };
 }
 

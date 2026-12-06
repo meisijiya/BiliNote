@@ -8,9 +8,8 @@ import {
   LightbulbIcon,
   ZapIcon,
 } from '../../components/icons';
-import { db } from '../../lib/storage';
+import { backfillStudyEvents, db } from '../../lib/storage';
 import {
-  collectEvents,
   computeStats,
   type StudyStats,
 } from '../../lib/stats';
@@ -41,28 +40,19 @@ function formatMinutes(total: number): string {
   return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
-/** 直接读 Dexie 计算全部统计；chatTurns 经 topic → session 反查 bvid 归属 */
+/** 读只增不删的 studyEvents 表算统计；旧数据首次访问时一次性回填 */
 async function loadStats(): Promise<StudyStats> {
-  const [summaries, notes, turns, topics, sessions, videos] = await Promise.all([
-    db.summaries.toArray(),
-    db.notes.toArray(),
-    db.chatTurns.toArray(),
-    db.chatTopics.toArray(),
-    db.chatSessions.toArray(),
+  await backfillStudyEvents();
+  const [eventRows, videos, summaries] = await Promise.all([
+    db.studyEvents.toArray(),
     db.videos.toArray(),
+    db.summaries.toArray(),
   ]);
-  const sessionById = new Map(sessions.map((s) => [s.id, s]));
-  const bvidByTopicId = new Map(
-    topics.map((t) => [t.id, sessionById.get(t.sessionId)?.bvid] as const),
-  );
-  const events = collectEvents({
-    summaries,
-    notes,
-    chatTurns: turns.map((t) => {
-      const bvid = bvidByTopicId.get(t.topicId);
-      return { createdAt: t.createdAt, status: t.status, ...(bvid ? { bvid } : {}) };
-    }),
-  });
+  const events = eventRows.map((e) => ({
+    day: e.day,
+    kind: e.kind,
+    ...(e.bvid ? { bvid: e.bvid } : {}),
+  }));
   return computeStats(events, videos, summaries);
 }
 

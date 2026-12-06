@@ -40,7 +40,7 @@ describe('totals', () => {
     const summaries = [
       { bvid: 'BV1', cid: 1, createdAt: at('2026-06-20') },
       { bvid: 'BV1', cid: 1, createdAt: at('2026-06-21') }, // 同 cid 重复分析 → 只计 1 个分 P
-      { bvid: 'BV1', cid: 999, createdAt: at('2026-06-21') }, // 计入 analyzedParts，但 parts 中无此 cid → 0 时长
+      { bvid: 'BV1', cid: 999, createdAt: at('2026-06-21') }, // parts 中无此 cid → 不计入分 P，也不计时长
       { bvid: 'BV2', cid: 5, createdAt: at('2026-06-19') },
     ];
     const events = [
@@ -51,7 +51,7 @@ describe('totals', () => {
     ];
     const s = statsOf(events, videos, summaries);
     expect(s.totals.analyzedVideos).toBe(2);
-    expect(s.totals.analyzedParts).toBe(3); // BV1: cid 1/999；BV2: cid 5
+    expect(s.totals.analyzedParts).toBe(2); // 只算 parts 中存在的 cid：BV1:1，BV2:5
     expect(s.totals.notes).toBe(2);
     expect(s.totals.qaTurns).toBe(1);
     // (600 + 1800) / 60 = 40；未分析的 cid 2（900s）不计
