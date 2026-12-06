@@ -78,7 +78,7 @@ export default function ChatView(props: {
   const portRef = useRef<Browser.runtime.Port | null>(null);
   /** generating 的同步镜像：send 双重守卫与 onDisconnect 复位用（state 闭包会过期） */
   const generatingRef = useRef<Generating | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
+  const endRef = useRef<HTMLDivElement | null>(null);
 
   const topics = chatState?.topics ?? [];
   const session = chatState?.session ?? null;
@@ -103,10 +103,9 @@ export default function ChatView(props: {
 
   useEffect(() => () => portRef.current?.disconnect(), []);
 
-  // 新内容到达时滚到底部
+  // 新内容到达时滚到底部：列表本身不滚动，滚动容器是 sidepanel 的 main
   useEffect(() => {
-    const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    endRef.current?.scrollIntoView({ block: 'end' });
   }, [turns.length, generating?.partial, generating?.stage]);
 
   const stopPort = () => {
@@ -400,7 +399,7 @@ export default function ChatView(props: {
       )}
 
       {/* 问答列表 */}
-      <div ref={listRef} className="space-y-3">
+      <div className="space-y-3">
         {turns.length === 0 && !generating && (
           <div className="flex flex-col items-center gap-2 py-10 text-center">
             <SparklesIcon
@@ -479,8 +478,11 @@ export default function ChatView(props: {
             </div>
           </div>
         )}
+        <div ref={endRef} />
       </div>
 
+      {/* 底部固定输入区：提示 + 工具模式 + 输入行 */}
+      <div className="sticky bottom-0 z-10 -mx-4 space-y-2 border-t border-line dark:border-line-dark bg-page/95 px-4 pb-2 pt-2 backdrop-blur">
       {/* 联网降级提示（tool-failed：保留随后的课程内回答） */}
       {toolNotice && (
         <p className="flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
@@ -533,14 +535,14 @@ export default function ChatView(props: {
       )}
 
       {/* 工具模式三态（§5.4：联网使用当前模型原生 websearch 能力，不支持时降级或报错） */}
-      <div className="space-y-1.5">
-        <div className="flex w-fit rounded-lg bg-surface-2 dark:bg-surface-2-dark p-0.5">
+      <div className="flex items-center gap-2">
+        <div className="flex shrink-0 rounded-lg bg-surface-2 dark:bg-surface-2-dark p-0.5">
           {TOOL_MODES.map((m) => (
             <button
               key={m.key}
               type="button"
               onClick={() => setToolMode(m.key)}
-              className={`h-7 rounded-md px-2.5 text-xs transition-colors duration-150 cursor-pointer ${
+              className={`h-6 rounded-md px-2 text-[11px] transition-colors duration-150 cursor-pointer ${
                 toolMode === m.key
                   ? 'bg-card dark:bg-card-dark text-ink dark:text-ink-dark shadow-sm font-medium'
                   : 'text-ink-2 dark:text-ink-2-dark hover:text-ink dark:hover:text-ink-dark'
@@ -551,11 +553,12 @@ export default function ChatView(props: {
           ))}
         </div>
         <p
-          className={`text-[11px] ${
+          className={`min-w-0 flex-1 truncate text-[11px] ${
             toolMode === 'force'
               ? 'text-amber-600 dark:text-amber-400'
               : 'text-ink-3 dark:text-ink-3-dark'
           }`}
+          title={TOOL_MODE_HINTS[toolMode]}
         >
           {TOOL_MODE_HINTS[toolMode]}
         </p>
@@ -589,6 +592,7 @@ export default function ChatView(props: {
         >
           <ArrowRightIcon size={16} />
         </button>
+      </div>
       </div>
     </div>
   );

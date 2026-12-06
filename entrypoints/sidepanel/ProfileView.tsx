@@ -12,7 +12,6 @@ import { db } from '../../lib/storage';
 import {
   collectEvents,
   computeStats,
-  HEAT_WEEKS,
   type StudyStats,
 } from '../../lib/stats';
 
@@ -38,7 +37,8 @@ const EMPTY_CELL_CLASS = `${CELL_CLASS} bg-surface-2 dark:bg-surface-2-dark`;
 function formatMinutes(total: number): string {
   const h = Math.floor(total / 60);
   const m = total % 60;
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  if (h === 0) return `${m}m`;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
 /** 直接读 Dexie 计算全部统计；chatTurns 经 topic → session 反查 bvid 归属 */
@@ -68,12 +68,14 @@ async function loadStats(): Promise<StudyStats> {
 
 export default function ProfileView({ visible }: { visible: boolean }) {
   const [stats, setStats] = useState<StudyStats | null>(null);
+  const [error, setError] = useState('');
 
   const load = useCallback(async () => {
     try {
       setStats(await loadStats());
-    } catch {
-      /* IndexedDB 未就绪 */
+      setError('');
+    } catch (e) {
+      setError((e as Error).message || '本地数据读取失败');
     }
   }, []);
 
@@ -85,7 +87,20 @@ export default function ProfileView({ visible }: { visible: boolean }) {
   }, [visible, load]);
 
   if (!stats) {
-    return <p className="py-12 text-center text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>;
+    return error ? (
+      <div className="py-12 text-center text-xs text-ink-2 dark:text-ink-2-dark">
+        <p className="text-red-600 dark:text-red-400">统计加载失败：{error}</p>
+        <button
+          type="button"
+          onClick={() => void load()}
+          className="mt-2 text-brand-500 dark:text-brand-300 hover:underline cursor-pointer"
+        >
+          重试
+        </button>
+      </div>
+    ) : (
+      <p className="py-12 text-center text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
+    );
   }
 
   const { totals, streaks, daily, courseProgress, insights } = stats;
@@ -98,19 +113,29 @@ export default function ProfileView({ visible }: { visible: boolean }) {
     { value: String(streaks.longest), label: '最长连续', unit: '天' },
   ];
 
-  // 热力图：daily 按日期升序（共 26*7 天），列主序铺成 7 行 × 26 列，今天固定在右下角
+  // 热力图：列 = 自然周（周日在上），首列补空格对齐，末列补未来日期占位
   const days = [...daily.entries()];
+  const firstDay = days[0]?.[0];
+  const leading = firstDay
+    ? new Date(
+        Number(firstDay.slice(0, 4)),
+        Number(firstDay.slice(5, 7)) - 1,
+        Number(firstDay.slice(8, 10)),
+      ).getDay()
+    : 0;
+  const cells: ([string, number] | null)[] = [
+    ...Array<null>(leading).fill(null),
+    ...days,
+  ];
+  while (cells.length % 7 !== 0) cells.push(null);
+  const weeks = cells.length / 7;
   const monthLabels: (string | null)[] = [];
-  for (let col = 0; col < HEAT_WEEKS; col++) {
-    const day = days[col * 7]?.[0];
-    if (!day) {
-      monthLabels.push(null);
-      continue;
-    }
-    const prevDay = col > 0 ? days[(col - 1) * 7]?.[0] : undefined;
-    const month = Number(day.slice(5, 7));
-    const prevMonth = prevDay ? Number(prevDay.slice(5, 7)) : null;
-    monthLabels.push(month !== prevMonth ? `${month}月` : null);
+  let prevMonth: number | null = null;
+  for (let col = 0; col < weeks; col++) {
+    const day = cells.slice(col * 7, col * 7 + 7).find((c) => c !== null)?.[0];
+    const month = day ? Number(day.slice(5, 7)) : null;
+    monthLabels.push(month !== null && month !== prevMonth ? `${month}月` : null);
+    if (month !== null) prevMonth = month;
   }
 
   return (
@@ -126,7 +151,7 @@ export default function ProfileView({ visible }: { visible: boolean }) {
           <p className="font-mono text-[17px] font-semibold tnum">
             {formatMinutes(totals.coveredMinutes)}
           </p>
-          <p className="text-[11px] text-ink-3 dark:text-ink-3-dark">累计学习时长</p>
+          <p className="text-[11px] text-ink-3 dark:text-ink-3-dark">已分析视频时长</p>
         </div>
       </Card>
 
@@ -162,7 +187,11 @@ export default function ProfileView({ visible }: { visible: boolean }) {
             ))}
           </div>
           <div className="grid grid-flow-col grid-rows-7 gap-[2px]">
-            {days.map(([day, count]) => {
+            {cells.map((cell, i) => {
+              if (!cell) {
+                return <div key={`pad-${i}`} className={EMPTY_CELL_CLASS} />;
+              }
+              const [day, count] = cell;
               const level = levelOf(count);
               return (
                 <div
@@ -225,11 +254,11 @@ export default function ProfileView({ visible }: { visible: boolean }) {
         <SectionTitle icon={<LightbulbIcon />} title="活动洞察" />
         <ul className="space-y-2">
           <li className="flex items-center justify-between gap-2">
-            <span className="text-ink-2 dark:text-ink-2-dark">本周新增笔记</span>
+            <span className="text-ink-2 dark:text-ink-2-dark">近 7 天新增笔记</span>
             <span className="font-mono tnum">{insights.weekNotes}</span>
           </li>
           <li className="flex items-center justify-between gap-2">
-            <span className="text-ink-2 dark:text-ink-2-dark">本周问答</span>
+            <span className="text-ink-2 dark:text-ink-2-dark">近 7 天问答</span>
             <span className="font-mono tnum">{insights.weekQa}</span>
           </li>
           <li className="flex items-center justify-between gap-2">
