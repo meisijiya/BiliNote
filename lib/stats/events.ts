@@ -1,7 +1,6 @@
 /**
- * 学习事件的日期工具与既有数据推导（「我的」Tab 数据统计）。
- * 统计的正式来源是只增不删的 Dexie `studyEvents` 表（见 ADR 0003）；
- * 这里的 collectEvents 只用于 `studyEvents` 之前的历史回填。
+ * 学习事件的日期工具（「我的」Tab 数据统计）。
+ * 统计的正式来源是只增不删的 Dexie `studyEvents` 表（见 ADR 0003）。
  */
 
 export type StudyEventKind = 'analyze' | 'note' | 'qa';
@@ -35,46 +34,4 @@ export function addDays(day: string, n: number): string {
   const d = parseDay(day);
   d.setDate(d.getDate() + n);
   return dayKey(d.getTime());
-}
-
-export interface SummaryEventInput {
-  bvid: string;
-  createdAt: number;
-}
-
-export interface NoteEventInput {
-  bvid: string;
-  createdAt: number;
-}
-
-export interface ChatTurnEventInput {
-  createdAt: number;
-  status: string;
-  /** 由 topicId → sessionId 反查出的 bvid（调用方负责联结） */
-  bvid?: string;
-}
-
-/**
- * 汇总三类学习事件，按日期升序返回。
- * - 分析事件：每条 summary 一次（重新分析会先删后插，即新事件）；
- * - 笔记事件：取 createdAt——「新增笔记」是学习事件，后续编辑不重复计数；
- * - 问答事件：仅 status === 'done' 的轮次（streaming/cancelled/error 不算完成学习）。
- */
-export function collectEvents(input: {
-  summaries: readonly SummaryEventInput[];
-  notes: readonly NoteEventInput[];
-  chatTurns: readonly ChatTurnEventInput[];
-}): StudyEvent[] {
-  const events: StudyEvent[] = [];
-  for (const s of input.summaries) {
-    events.push({ day: dayKey(s.createdAt), kind: 'analyze', bvid: s.bvid });
-  }
-  for (const n of input.notes) {
-    events.push({ day: dayKey(n.createdAt), kind: 'note', bvid: n.bvid });
-  }
-  for (const t of input.chatTurns) {
-    if (t.status !== 'done') continue;
-    events.push({ day: dayKey(t.createdAt), kind: 'qa', ...(t.bvid ? { bvid: t.bvid } : {}) });
-  }
-  return events.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
