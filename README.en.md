@@ -12,8 +12,8 @@ An open-source, local-first, BYOK browser extension. It prefers existing video s
 [![WXT](https://img.shields.io/badge/framework-WXT-ff7a1a?style=flat-square)](https://wxt.dev/)
 [![TypeScript](https://img.shields.io/badge/language-TypeScript-3178c6?style=flat-square)](https://www.typescriptlang.org/)
 [![Manifest](https://img.shields.io/badge/manifest-MV3-4285f4?style=flat-square)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
-[![Release](https://img.shields.io/github/v/release/AliceDel66/BiliNote?include_prereleases&style=flat-square&label=release&color=8b5cf6)](https://github.com/AliceDel66/BiliNote/releases)
-[![GitHub Stars](https://img.shields.io/github/stars/AliceDel66/BiliNote?style=flat-square&color=10b981)](https://github.com/AliceDel66/BiliNote/stargazers)
+[![Release](https://img.shields.io/github/v/release/meisijiya/BiliNote?include_prereleases&style=flat-square&label=release&color=8b5cf6)](https://github.com/meisijiya/BiliNote/releases)
+[![GitHub Stars](https://img.shields.io/github/stars/meisijiya/BiliNote?style=flat-square&color=10b981)](https://github.com/meisijiya/BiliNote/stargazers)
 
 [简体中文](README.md) · **English**
 
@@ -27,7 +27,7 @@ An open-source, local-first, BYOK browser extension. It prefers existing video s
 > BiliNote reads subtitles already provided by Bilibili by default and never downloads or uploads media automatically. Only when no subtitle is available and the user clicks “Use speech-to-text (Beta)” does the extension temporarily fetch the lowest-bitrate DASH audio for the current part, or fall back to an MP4 mixed stream when DASH is unavailable, and send that file to a user-configured OpenAI-compatible STT service. Phase 1 supports one file up to 25 MB and does not split longer media.
 
 > [!NOTE]
-> This document covers `v0.1.1` and the current `main`. Version `v0.1.1` is the first package to include Beta speech-to-text for videos without subtitles and adds the official Yuque OpenAPI connector. It remains a pre-alpha release intended for developers and early adopters.
+> This document covers `v0.2.0` and the current `main`. Version `v0.2.0` adds co-existing note styles, visual blocks, concurrent analysis with resume after service-worker suspension, Obsidian writes through the Local REST API, and ima's current API fields. It remains a pre-alpha release intended for developers and early adopters.
 
 ## What is BiliNote?
 
@@ -236,7 +236,7 @@ Connectors implement a shared `testConnection()` and `upsertCourseNote()` contra
 | **Tencent Docs (Beta)** | Official Remote MCP with a raw `Authorization` token | Tool capabilities and arguments are mapped from endpoint discovery |
 | **Feishu Docs (Beta)** | Personal Remote MCP URL; the URL itself contains the credential | Tool capabilities and arguments are mapped from endpoint discovery |
 | **Custom Remote MCP** | Public HTTPS MCP using `initialize → tools/list → tools/call` | Statically rejects loopback, common literal private addresses, and plain HTTP; requests the exact origin permission |
-| **Obsidian** | Local Markdown Bridge writing under `BiliNote/` in a Vault | Bridge binds only to `127.0.0.1`, requires a Bearer Token, and enforces root containment |
+| **Obsidian** | Official Local REST API community plugin; the extension writes under `BiliNote/` in a Vault | Requires the plugin's HTTP port (default `27123`); HTTPS `27124` uses a self-signed certificate that browsers reject |
 | **Yuque (Beta)** | Official OpenAPI; authenticates with a token, selects a target knowledge base, creates Markdown on first sync, and replaces the document on later syncs | Currently restricted to official `yuque.com` cloud hosts; a TOC failure keeps the document and allows manual organization in Yuque |
 
 MCP writes infer `create`, `append`, or `update` from tool names and common argument names. Remote MCP presets are therefore adapters, not a guarantee that any MCP Server works without configuration.
@@ -311,14 +311,22 @@ Security boundaries:
 
 ## Quick start
 
-### Install the v0.1.1 package
+### Install as a local unpacked extension
 
-1. Download and extract `bilinote-0.1.1-chrome.zip` from the [BiliNote v0.1.1 GitHub Release](https://github.com/AliceDel66/BiliNote/releases/tag/v0.1.1).
-2. Open `chrome://extensions` and enable Developer mode.
-3. Choose “Load unpacked” and select the extracted directory.
-4. Open BiliNote Options and configure your own model API plus any optional speech-to-text or knowledge-base connection.
+BiliNote is not published on the Chrome Web Store yet. Get the source and build it locally:
 
-This is a pre-alpha developer package and is not published on the Chrome Web Store. To upgrade, extract the new version and reload that directory from the extensions page. Configuration and local data remain managed by browser extension storage.
+```bash
+git clone https://github.com/meisijiya/BiliNote.git
+cd BiliNote
+pnpm install
+pnpm build
+```
+
+1. Open `chrome://extensions` and enable Developer mode.
+2. Choose “Load unpacked” and select `.output/chrome-mv3` inside the repository.
+3. Open BiliNote Options and configure your own model API plus any optional speech-to-text or knowledge-base connection.
+
+`.output/` is a build artifact and is not committed; after cloning you must run `pnpm build` first. To upgrade, pull the new code, rebuild, then click “Reload” on the extensions page. Configuration and local data remain managed by browser extension storage.
 
 ### Prerequisites
 
@@ -331,7 +339,7 @@ This is a pre-alpha developer package and is not published on the Chrome Web Sto
 ### Run from source
 
 ```bash
-git clone https://github.com/AliceDel66/BiliNote.git
+git clone https://github.com/meisijiya/BiliNote.git
 cd BiliNote
 pnpm install
 pnpm compile
@@ -373,18 +381,19 @@ The unpacked output is `.output/chrome-mv3`. Load it with the same browser flow.
 
 The current implementation uses a single-file 25 MB limit and does not split audio. Long videos may remain too large even after selecting the lowest-bitrate track; when DASH audio is absent, the fallback `video/mp4` mixed stream is usually larger. A successful transcription caches only normalized text and time segments for a 24-hour reuse TTL; it does not store media bytes, and expiry does not physically delete the row at exactly 24 hours. Groq Free tier quotas, rate limits, pricing, and model availability may change; follow its website and [Speech-to-Text documentation](https://console.groq.com/docs/speech-to-text).
 
-### Connect Obsidian or local Markdown
+### Connect Obsidian
 
-Bridge requires Node.js 20 or later and listens only on loopback:
+The extension writes directly through the official [Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api) community plugin; no separate script is needed:
+
+1. Install and enable the **Local REST API** community plugin in Obsidian.
+2. Enable **Enable Non-encrypted (HTTP) Server** in the plugin settings (default port `27123`).
+3. Copy the plugin's API key.
+4. In BiliNote Options → Knowledge base connections → Obsidian, enter `http://127.0.0.1:27123`, the API key, and the vault folder (default `BiliNote`); click “Test connection”, then save.
+
+HTTPS port `27124` uses a self-signed certificate that browser extensions cannot bypass, so only loopback HTTP is supported. The legacy Markdown Bridge remains available for command-line use:
 
 ```bash
 node scripts/bridge.mjs --root "/absolute/path/to/your/vault"
-```
-
-If `--token` is omitted, Bridge generates and prints a one-session token. Copy the port and token into the Obsidian connector in Options. For all options and the stdio MCP proxy:
-
-```bash
-node scripts/bridge.mjs --help
 ```
 
 ## Development reference
@@ -446,7 +455,7 @@ BiliNote/
 
 Bug reports, documentation corrections, tests, connector adapters, and code contributions are welcome.
 
-1. Search existing [Issues](https://github.com/AliceDel66/BiliNote/issues). For larger changes, describe the problem, user outcome, and boundary first.
+1. Search existing [Issues](https://github.com/meisijiya/BiliNote/issues). For larger changes, describe the problem, user outcome, and boundary first.
 2. Create a focused branch from `main`; avoid mixing unrelated refactors into one PR.
 3. Add tests for core logic changes. Network adapters should cover success, authentication, timeout, protocol errors, and credential redaction.
 4. Before opening a PR, run at least `pnpm compile` and `pnpm test`; run `pnpm build` for manifest or packaging changes.
@@ -466,6 +475,6 @@ BiliNote is an independent community project. Except for the sponsorship explici
 
 **Turn “watched” into “understood, recorded, and retrievable.”**
 
-[Open an Issue](https://github.com/AliceDel66/BiliNote/issues/new) · [Browse the source](https://github.com/AliceDel66/BiliNote) · [简体中文](README.md)
+[Open an Issue](https://github.com/meisijiya/BiliNote/issues/new) · [Browse the source](https://github.com/meisijiya/BiliNote) · [简体中文](README.md)
 
 </div>

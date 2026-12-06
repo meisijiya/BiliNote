@@ -27,7 +27,7 @@
 > BiliNote 默认读取 Bilibili 已提供的字幕，不会自动下载或上传媒体。只有无字幕且用户点击“使用语音转写（Beta）”时，扩展才会临时拉取当前分 P 的最低码率 DASH 音轨；无 DASH 时可能回退到 MP4 混流，并把该文件发送到用户配置的 OpenAI-compatible STT 服务。Phase 1 仅支持单文件不超过 25MB，暂不支持分段转写。
 
 > [!NOTE]
-> 本文档对应 `v0.1.1` 与当前 `main`。`v0.1.1` 首次打包无字幕视频的 Beta 语音转写，并新增语雀官方 OpenAPI 连接器；当前仍是 pre-alpha，建议开发者和早期用户试用。
+> 本文档对应 `v0.2.0` 与当前 `main`。`v0.2.0` 新增笔记风格并存、可视化块、多视频并发与断点续跑，Obsidian 改为 Local REST API 直写，并适配 ima 新版接口字段；当前仍是 pre-alpha，建议开发者和早期用户试用。
 
 ## BiliNote 是什么
 
