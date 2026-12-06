@@ -1,0 +1,10 @@
+# gitleaks 配置：默认规则 + 已知误报白名单。
+# test/wbi.test.ts 里的 img_key / sub_key 是 B 站公开文档的 WBI 签名测试向量
+# （会话级、随页面刷新变化，不含账号凭据）。
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Bilibili public WBI signing test vectors"
+targetRules = ["generic-api-key"]
+paths = ['''test/wbi\.test\.ts''']
