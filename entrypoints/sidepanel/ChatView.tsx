@@ -79,6 +79,9 @@ export default function ChatView(props: {
   /** generating 的同步镜像：send 双重守卫与 onDisconnect 复位用（state 闭包会过期） */
   const generatingRef = useRef<Generating | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  /** 用户是否停在底部：只有停在底部时才跟随流式输出，避免把上翻的人拽回来 */
+  const followRef = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
 
   const topics = chatState?.topics ?? [];
   const session = chatState?.session ?? null;
@@ -103,10 +106,29 @@ export default function ChatView(props: {
 
   useEffect(() => () => portRef.current?.disconnect(), []);
 
-  // 新内容到达时滚到底部：列表本身不滚动，滚动容器是 sidepanel 的 main
+  // 监听页面滚动，判断是否贴近底部（48px 内视为跟随）
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: 'end' });
+    const onScroll = () => {
+      const doc = document.documentElement;
+      const near = doc.scrollHeight - window.scrollY - window.innerHeight < 48;
+      followRef.current = near;
+      setAtBottom(near);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // 新内容到达且用户仍在底部时才跟随；否则保持当前位置
+  useEffect(() => {
+    if (followRef.current) endRef.current?.scrollIntoView({ block: 'end' });
   }, [turns.length, generating?.partial, generating?.stage]);
+
+  const scrollToBottom = () => {
+    followRef.current = true;
+    setAtBottom(true);
+    endRef.current?.scrollIntoView({ block: 'end' });
+  };
 
   const stopPort = () => {
     portRef.current?.disconnect();
@@ -483,6 +505,17 @@ export default function ChatView(props: {
 
       {/* 底部固定输入区：提示 + 工具模式 + 输入行 */}
       <div className="sticky bottom-0 z-10 -mx-4 space-y-2 border-t border-line dark:border-line-dark bg-page/95 px-4 pb-2 pt-2 backdrop-blur">
+      {!atBottom && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            className="rounded-full border border-line dark:border-line-dark bg-card dark:bg-card-dark px-3 py-1 text-[11px] text-ink-2 dark:text-ink-2-dark shadow-sm hover:text-brand-500 dark:hover:text-brand-300 cursor-pointer"
+          >
+            回到底部
+          </button>
+        </div>
+      )}
       {/* 联网降级提示（tool-failed：保留随后的课程内回答） */}
       {toolNotice && (
         <p className="flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">

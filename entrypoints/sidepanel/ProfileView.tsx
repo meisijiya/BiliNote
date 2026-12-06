@@ -242,7 +242,9 @@ export default function ProfileView({ visible }: { visible: boolean }) {
                     {v.analyzedParts}/{v.totalParts} 分P
                   </span>
                 </div>
-                <ProgressBar value={(v.analyzedParts / v.totalParts) * 100} />
+                <ProgressBar
+                  value={v.totalParts > 0 ? (v.analyzedParts / v.totalParts) * 100 : 0}
+                />
               </div>
             ))}
           </div>
