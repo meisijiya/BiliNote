@@ -20,7 +20,7 @@ import {
   type ConnectorSyncRow,
   type NotionSyncStatus,
 } from '../storage';
-import { blocksToMarkdown } from '../summarize/markdown';
+import { syncMarkdown } from '../summarize/markdown';
 import { buildConnector, getActiveConnectorProfile } from './registry';
 import { syncNoteWithStoredConfig } from './notionConnector';
 import type { ConnectorDeps } from './types';
@@ -113,7 +113,7 @@ export async function syncNoteToTarget(
       noteId,
       courseTitle: video?.title || note.title,
       partLabel,
-      contentMd: note.contentMd + (note.blocks?.length ? blocksToMarkdown(note.blocks) : ''),
+      contentMd: syncMarkdown(note.contentMd, note.blocks),
       externalId: base.externalId || undefined,
     });
     const done: ConnectorSyncRow = {

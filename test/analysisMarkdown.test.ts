@@ -3,6 +3,7 @@ import {
   analysisToMarkdown,
   blocksToMarkdown,
   stripBlocksFromContent,
+  syncMarkdown,
   type AnalysisResult,
 } from '../lib/summarize';
 
@@ -149,5 +150,29 @@ describe('analysisToMarkdown 可视化块导出安全', () => {
   it('找不到完整块片段时保持原样', () => {
     const md = '- 用户手写的 **结论**：记住这一点';
     expect(stripBlocksFromContent(md, [{ type: 'callout', title: '结论', body: '记住这一点' }])).toBe(md);
+  });
+
+  it('旧笔记缩进被重排后仍能剥离内联块', () => {
+    const legacy = '# 笔记\n\n- 要点\n   - **结论**：记住这一点  \n';
+    const out = stripBlocksFromContent(legacy, [
+      { type: 'callout', title: '结论', body: '记住这一点' },
+    ]);
+    expect(out).toContain('- 要点');
+    expect(out).not.toContain('记住这一点');
+  });
+
+  it('同步旧笔记时保留原有内联块且不重复追加', () => {
+    const blocks = [{ type: 'callout' as const, title: '结论', body: '记住这一点' }];
+    const legacy = '# 笔记\n\n- **结论**：记住这一点\n';
+    const out = syncMarkdown(legacy, blocks);
+    expect(out.match(/记住这一点/g)).toHaveLength(1);
+    expect(out).not.toContain('## 可视化块');
+  });
+
+  it('同步新笔记时追加一份块序列化内容', () => {
+    const blocks = [{ type: 'table' as const, headers: ['A'], rows: [['x|y']] }];
+    const out = syncMarkdown('# 笔记\n\n- 要点\n', blocks);
+    expect(out).toContain('## 可视化块');
+    expect(out.match(/x\\\|y/g)).toHaveLength(1);
   });
 });

@@ -112,23 +112,37 @@ export function stripBlocksFromContent(contentMd: string, blocks: VisualBlock[])
   if (blocks.length === 0) return contentMd;
   const lines = contentMd.split('\n');
   for (const b of blocks) {
-    const target = blockLines(b);
+    // 忽略空行与行首尾空白：旧笔记可能被编辑器重排过缩进
+    const target = blockLines(b).map((l) => l.trim()).filter(Boolean);
     if (target.length === 0) continue;
-    for (let i = 0; i + target.length <= lines.length; i++) {
-      let hit = true;
-      for (let j = 0; j < target.length; j++) {
-        if (lines[i + j] !== target[j]) {
-          hit = false;
-          break;
-        }
+    for (let i = 0; i < lines.length; i++) {
+      let j = 0;
+      let end = i - 1;
+      for (let k = i; k < lines.length && j < target.length; k++) {
+        const line = lines[k].trim();
+        if (!line) continue;
+        if (line !== target[j]) break;
+        j += 1;
+        end = k;
       }
-      if (hit) {
-        lines.splice(i, target.length);
+      if (j === target.length) {
+        lines.splice(i, end - i + 1);
         break;
       }
     }
   }
   return lines.join('\n');
+}
+
+/**
+ * 外部同步用的正文：旧笔记的 contentMd 已内联块，先剥掉再决定是否补块；
+ * 新笔记没有内联块，追加一次 blocksToMarkdown。两条路径都只写一份块。
+ */
+export function syncMarkdown(contentMd: string, blocks?: VisualBlock[]): string {
+  if (!blocks?.length) return contentMd;
+  // 旧笔记正文已内联块：原样同步，避免再追加一份；新笔记才补块
+  const stripped = stripBlocksFromContent(contentMd, blocks);
+  return stripped === contentMd ? contentMd + blocksToMarkdown(blocks) : contentMd;
 }
 
 export function analysisToMarkdown(result: AnalysisResult, meta?: NoteMeta): string {
