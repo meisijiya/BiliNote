@@ -61,6 +61,8 @@ import type { Completeness } from '../../lib/chat';
 import { hasQaSection, mergeCourseIntoNote } from '../../lib/chat';
 import {
   analysisToMarkdown,
+  blocksToMarkdown,
+  stripBlocksFromContent,
   canSaveAnalysisToVideo,
   NOTE_STYLES,
   noteStyleLabel,
@@ -1212,7 +1214,10 @@ export default function App() {
                 <div className="mt-3 max-h-[420px] overflow-y-auto rounded-[10px] border border-line dark:border-line-dark p-3">
                   {viewing.result ? (
                     <MarkdownPreview
-                      markdown={analysisToMarkdown(viewing.result)}
+                      markdown={
+                        analysisToMarkdown(viewing.result) +
+                        blocksToMarkdown(viewing.result.sections.flatMap((sec) => sec.blocks ?? []))
+                      }
                       onSeek={seek}
                     />
                   ) : (
@@ -1241,7 +1246,11 @@ export default function App() {
                           <div className="border-t border-line dark:border-line-dark px-2 py-2">
                             <div className="max-h-72 overflow-y-auto">
                               <MarkdownPreview
-                                markdown={n.contentMd}
+                                markdown={
+                                  n.blocks?.length
+                                    ? stripBlocksFromContent(n.contentMd, n.blocks)
+                                    : n.contentMd
+                                }
                                 onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
                               />
                             </div>
@@ -1687,7 +1696,14 @@ export default function App() {
 
                           {preview ? (
                             <div className="max-h-80 overflow-y-auto rounded-[10px] border border-line dark:border-line-dark p-3">
-                              <MarkdownPreview markdown={draft} onSeek={seek} />
+                              <MarkdownPreview
+                                markdown={
+                                  activeNote.blocks?.length
+                                    ? stripBlocksFromContent(draft, activeNote.blocks)
+                                    : draft
+                                }
+                                onSeek={seek}
+                              />
                             </div>
                           ) : (
                             <textarea
@@ -1750,7 +1766,11 @@ export default function App() {
                       <div className="border-t border-line dark:border-line-dark px-2 py-2">
                         <div className="max-h-80 overflow-y-auto">
                           <MarkdownPreview
-                            markdown={n.contentMd}
+                            markdown={
+                              n.blocks?.length
+                                ? stripBlocksFromContent(n.contentMd, n.blocks)
+                                : n.contentMd
+                            }
                             onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
                           />
                         </div>

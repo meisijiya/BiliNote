@@ -27,6 +27,7 @@
 import type { NoteRow, NotionMappingRow } from '../storage/db';
 import { NotionError, type NotionClient } from './client';
 import { markdownToNotionBlocks } from './markdown';
+import { blocksToMarkdown } from '../summarize/markdown';
 
 /** 同步所需的存储操作（background 用 Dexie 实现；测试用内存实现） */
 export interface SyncStorage {
@@ -183,7 +184,10 @@ export async function syncNoteToNotion(
     for (const child of children) {
       await client.archiveBlock(child.id);
     }
-    const blocks = markdownToNotionBlocks(note.contentMd);
+    // 正文不含可视化块（ADR 0002）；同步时再补上，避免笔记页重复渲染
+    const blocks = markdownToNotionBlocks(
+      note.contentMd + (note.blocks?.length ? blocksToMarkdown(note.blocks) : ''),
+    );
     await client.appendBlocks(targetPageId, blocks);
 
     const page = await client.getPage(targetPageId);

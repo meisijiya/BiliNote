@@ -93,6 +93,44 @@ function extensionSection(title: string, items: ExtensionItem[]): string[] {
   return lines;
 }
 
+/**
+ * 可视化块单独转 Markdown：正文（contentMd）只放文字，块留在 NoteRow.blocks
+ * （ADR 0002）。外部同步时由 sync 层把这段追加到 contentMd 之后。
+ */
+export function blocksToMarkdown(blocks: VisualBlock[]): string {
+  if (blocks.length === 0) return '';
+  const lines = ['## 可视化块', ''];
+  for (const b of blocks) lines.push(...blockLines(b));
+  return lines.join('\n').trim() + '\n';
+}
+
+/**
+ * 旧笔记迁移：v0.2.0 之前的 contentMd 里内联了块文本，展示时按块内容逐行移除，
+ * 避免同一批块被 Markdown 与 VisualBlocks 渲染两次。找不到完整片段就保持原样。
+ */
+export function stripBlocksFromContent(contentMd: string, blocks: VisualBlock[]): string {
+  if (blocks.length === 0) return contentMd;
+  const lines = contentMd.split('\n');
+  for (const b of blocks) {
+    const target = blockLines(b);
+    if (target.length === 0) continue;
+    for (let i = 0; i + target.length <= lines.length; i++) {
+      let hit = true;
+      for (let j = 0; j < target.length; j++) {
+        if (lines[i + j] !== target[j]) {
+          hit = false;
+          break;
+        }
+      }
+      if (hit) {
+        lines.splice(i, target.length);
+        break;
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
 export function analysisToMarkdown(result: AnalysisResult, meta?: NoteMeta): string {
   const header = meta ? [...metaHeaderLines(meta), ''] : [];
 
@@ -117,9 +155,6 @@ export function analysisToMarkdown(result: AnalysisResult, meta?: NoteMeta): str
       );
       for (const p of s.points) {
         lines.push(`- ${p}`);
-      }
-      for (const b of s.blocks ?? []) {
-        lines.push(...blockLines(b));
       }
       lines.push('');
     }

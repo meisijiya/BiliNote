@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { analysisToMarkdown, type AnalysisResult } from '../lib/summarize';
+import {
+  analysisToMarkdown,
+  blocksToMarkdown,
+  stripBlocksFromContent,
+  type AnalysisResult,
+} from '../lib/summarize';
 
 function makeResult(patch?: Partial<AnalysisResult>): AnalysisResult {
   return {
@@ -90,49 +95,59 @@ describe('analysisToMarkdown 拓展知识 / 注意事项', () => {
 
 describe('analysisToMarkdown 可视化块导出安全', () => {
   it('表格单元格转义竖线与换行，行不被拆列', () => {
-    const md = analysisToMarkdown({
-      outline: [],
-      sections: [
-        {
-          title: 'S',
-          start: 0,
-          end: 60,
-          points: [],
-          blocks: [
-            {
-              type: 'table',
-              headers: ['方案', '说明'],
-              rows: [['A|B', '第一行\n第二行']],
-            },
-          ],
-        },
-      ],
-      keyPoints: [],
-      extensions: [],
-      caveats: [],
-    });
+    const md = blocksToMarkdown([
+      {
+        type: 'table',
+        headers: ['方案', '说明'],
+        rows: [['A|B', '第一行\n第二行']],
+      },
+    ]);
     expect(md).toContain('A\\|B');
     expect(md).not.toContain('A|B');
     expect(md).toContain('第一行 第二行');
   });
 
   it('代码块含三反引号时使用更长围栏，不提前闭合', () => {
-    const md = analysisToMarkdown({
-      outline: [],
-      sections: [
-        {
-          title: 'S',
-          start: 0,
-          end: 60,
-          points: [],
-          blocks: [{ type: 'code', lang: 'md', body: '```js\nconst a=1\n```' }],
-        },
-      ],
-      keyPoints: [],
-      extensions: [],
-      caveats: [],
-    });
+    const md = blocksToMarkdown([
+      { type: 'code', lang: 'md', body: '```js\nconst a=1\n```' },
+    ]);
     expect(md).toContain('````md');
     expect(md).toContain('````');
+  });
+
+  it('正文不再包含可视化块，块只存在 NoteRow.blocks（ADR 0002）', () => {
+    const md = analysisToMarkdown(
+      makeResult({
+        sections: [
+          {
+            title: 'S',
+            start: 0,
+            end: 60,
+            points: ['要点'],
+            blocks: [{ type: 'callout', title: '结论', body: '记住这一点' }],
+          },
+        ],
+      }),
+    );
+    expect(md).toContain('要点');
+    expect(md).not.toContain('记住这一点');
+    expect(md).not.toContain('## 可视化块');
+  });
+
+  it('旧笔记内联块在展示时被移除，避免与 VisualBlocks 重复', () => {
+    const blocks = [
+      { type: 'callout' as const, title: '结论', body: '记住这一点' },
+      { type: 'steps' as const, title: '步骤', items: ['先装依赖', '再构建'] },
+    ];
+    const legacy = ['# 笔记', '', '- 要点', ...blocks.flatMap((b) => (b.type === 'callout' ? ['- **结论**：记住这一点'] : ['- **步骤**：先装依赖 → 再构建'])), ''].join('\n');
+    const stripped = stripBlocksFromContent(legacy, blocks);
+    expect(stripped).toContain('- 要点');
+    expect(stripped).not.toContain('记住这一点');
+    expect(stripped).not.toContain('先装依赖');
+  });
+
+  it('找不到完整块片段时保持原样', () => {
+    const md = '- 用户手写的 **结论**：记住这一点';
+    expect(stripBlocksFromContent(md, [{ type: 'callout', title: '结论', body: '记住这一点' }])).toBe(md);
   });
 });
