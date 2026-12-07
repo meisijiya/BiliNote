@@ -35,6 +35,7 @@ import {
 } from '../../lib/storage';
 import { isSttConfig } from '../../lib/transcribe';
 import { NOTE_STYLES, type NoteStyle } from '../../lib/summarize';
+import type { ReasoningEffort } from '../../lib/llm';
 import { insecureHttpError, originPattern } from '../../lib/host-permissions';
 import ConnectorsSection from './ConnectorsSection';
 
@@ -44,6 +45,7 @@ interface FormState {
   baseURL: string;
   apiKey: string;
   defaultModel: string;
+  reasoningEffort: ReasoningEffort | '';
 }
 
 /** 设置分组锚点导航（左侧 sticky） */
@@ -71,6 +73,15 @@ const EMPTY_FORM: FormState = {
   baseURL: '',
   apiKey: '',
   defaultModel: '',
+  reasoningEffort: '',
+};
+
+const REASONING_LABELS: Record<ReasoningEffort, string> = {
+  none: '关闭',
+  low: '低',
+  medium: '中',
+  high: '高',
+  max: '最大',
 };
 
 function maskKey(key: string): string {
@@ -248,6 +259,7 @@ export default function App() {
           baseURL: form.baseURL.trim(),
           apiKey: form.apiKey.trim(),
           defaultModel: form.defaultModel.trim(),
+          reasoningEffort: form.reasoningEffort || undefined,
           models,
         });
       } else {
@@ -256,6 +268,7 @@ export default function App() {
           baseURL: form.baseURL.trim(),
           apiKey: form.apiKey.trim(),
           defaultModel: form.defaultModel.trim(),
+          reasoningEffort: form.reasoningEffort || undefined,
           models,
         });
       }
@@ -277,6 +290,7 @@ export default function App() {
       baseURL: p.baseURL,
       apiKey: p.apiKey,
       defaultModel: p.defaultModel,
+      reasoningEffort: p.reasoningEffort ?? '',
     });
     setModels(p.models);
     setMessage(null);
@@ -514,6 +528,9 @@ export default function App() {
                       {p.baseURL} ·{' '}
                       <span className="font-mono tnum">{maskKey(p.apiKey)}</span> · 默认模型{' '}
                       {p.defaultModel}
+                      {p.reasoningEffort
+                        ? ` · 思考程度 ${REASONING_LABELS[p.reasoningEffort]}`
+                        : ''}
                     </p>
                   </div>
                   <Button variant="link" size="sm" onClick={() => onEdit(p)}>
@@ -598,6 +615,29 @@ export default function App() {
                     <option key={m} value={m} />
                   ))}
                 </datalist>
+              </label>
+              <label className="block text-xs font-medium text-ink-2 dark:text-ink-2-dark">
+                思考程度（reasoning_effort）
+                <select
+                  className="mt-1 w-full rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-2 py-1.5 text-xs text-ink dark:text-ink-dark outline-none"
+                  value={form.reasoningEffort}
+                  onChange={(e) =>
+                    setForm((f) => ({
+                      ...f,
+                      reasoningEffort: e.target.value as ReasoningEffort | '',
+                    }))
+                  }
+                >
+                  <option value="">默认（不发送）</option>
+                  <option value="none">关闭思考（none）</option>
+                  <option value="low">低</option>
+                  <option value="medium">中</option>
+                  <option value="high">高</option>
+                  <option value="max">最大（max）</option>
+                </select>
+                <span className="mt-1 block text-[11px] font-normal text-ink-2 dark:text-ink-2-dark">
+                  以 OpenAI 兼容字段 reasoning_effort 发送；none/max 仅部分模型支持，不支持时请保持默认。
+                </span>
               </label>
 
               {message && (

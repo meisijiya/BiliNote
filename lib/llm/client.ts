@@ -22,12 +22,17 @@ export interface LLMEndpoint {
   apiKey: string;
 }
 
+/** OpenAI 兼容的思考程度；不设置时不发送该字段（不支持的端点才不会报错） */
+export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'max';
+
 export interface ChatStreamParams extends LLMEndpoint {
   model: string;
   messages: ChatMessage[];
   signal?: AbortSignal;
   temperature?: number;
   maxTokens?: number;
+  /** 原样作为 reasoning_effort 发送 */
+  reasoningEffort?: ReasoningEffort;
   /** OpenAI 兼容 tools 参数（如 Kimi 内置联网 $web_search），原样透传进请求体 */
   tools?: unknown[];
   /** 测试注入用 */
@@ -192,6 +197,9 @@ export async function* chatStream(
           : {}),
         ...(params.maxTokens !== undefined
           ? { max_tokens: params.maxTokens }
+          : {}),
+        ...(params.reasoningEffort !== undefined
+          ? { reasoning_effort: params.reasoningEffort }
           : {}),
         ...(params.tools !== undefined ? { tools: params.tools } : {}),
       }),

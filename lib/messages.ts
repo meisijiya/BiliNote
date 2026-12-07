@@ -11,6 +11,7 @@ import type {
   ToolMode,
 } from './chat/types';
 import type { ConnectorProfile } from './connectors/types';
+import type { ReasoningEffort } from './llm/client';
 
 export interface PageInfo {
   cid: number;
@@ -82,6 +83,8 @@ export type AnalyzePortMsg =
       transcribe?: boolean;
       /** 笔记风格（缺省 standard） */
       style?: NoteStyle;
+      /** 思考程度覆盖；缺省 = 用模型 Profile 配置 */
+      reasoningEffort?: ReasoningEffort;
     }
   | { type: 'cancel' }
   /** 接管一个后台仍在跑的任务（面板重开 / 切回该视频）：不重启，只补发当前进度并继续转发 */

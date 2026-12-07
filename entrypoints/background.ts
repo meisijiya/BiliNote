@@ -14,7 +14,7 @@ import {
   BiliApiError,
   type VideoInfo,
 } from '../lib/bilibili';
-import { chatStream, fetchModels, testConnection, LLMError } from '../lib/llm';
+import { chatStream, fetchModels, testConnection, LLMError, type ReasoningEffort } from '../lib/llm';
 import type { ChatMessage, ChatStreamOutcome } from '../lib/llm';
 import {
   buildSilentWav,
@@ -531,6 +531,7 @@ async function handleChatAsk(
       });
       return;
     }
+    const reasoningEffort = prefs.reasoningEffort ?? profile.reasoningEffort;
 
     // 联网编排（§5.4）：仅使用当前配置模型的原生 websearch 能力（已知 Provider 查表 + 尝试后检测）
     const webSearchTools = webSearchToolsFor(profile.baseURL);
@@ -573,6 +574,7 @@ async function handleChatAsk(
         model: profile.defaultModel,
         messages: roundMessages,
         signal,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
         ...(tools ? { tools } : {}),
       });
       let step = await gen.next();
@@ -713,6 +715,7 @@ interface JobRecord {
   p: number;
   style: string;
   transcribe?: boolean;
+  reasoningEffort?: ReasoningEffort;
   startedAt: number;
 }
 
@@ -843,6 +846,7 @@ function startJob(
     p: requestedP,
     style,
     ...(raw.transcribe ? { transcribe: true } : {}),
+    ...(raw.reasoningEffort ? { reasoningEffort: raw.reasoningEffort } : {}),
     startedAt: Date.now(),
   });
 
@@ -915,7 +919,11 @@ function launchJob(job: AnalysisJob): void {
         return;
       }
       // C5：缓存键绑定完整模型身份（名称/模型@服务地址）；风格是独立维度
-      const modelId = `${profile.name}/${profile.defaultModel}@${profile.baseURL}`;
+      // 思考程度改变输出，纳入缓存键，避免切换强度后误命中旧结果
+      const reasoningEffort = raw.reasoningEffort ?? profile.reasoningEffort;
+      const modelId = `${profile.name}/${profile.defaultModel}@${profile.baseURL}${
+        reasoningEffort ? `#r=${reasoningEffort}` : ''
+      }`;
 
       if (!raw.force) {
         const cached = await getCachedSummary(raw.bvid, cid, modelId, style as NoteStyle);
@@ -1052,6 +1060,7 @@ function launchJob(job: AnalysisJob): void {
           baseURL: profile.baseURL,
           apiKey: profile.apiKey,
           model: profile.defaultModel,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
         },
         contextBudget: prefs.contextBudget,
         danmaku,
@@ -1388,6 +1397,7 @@ export default defineBackground(() => {
         style: isNoteStyle(rec.style) ? rec.style : 'standard',
         force: false,
         ...(rec.transcribe ? { transcribe: true } : {}),
+        ...(rec.reasoningEffort ? { reasoningEffort: rec.reasoningEffort } : {}),
       };
       startJob(null, raw, rec.key, raw.style, rec.p);
     }

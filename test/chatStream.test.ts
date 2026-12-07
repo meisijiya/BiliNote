@@ -43,6 +43,41 @@ describe('chatStream SSE 解析', () => {
     expect(text).toBe('你好，世界');
   });
 
+  it('设置 reasoningEffort 时发送 reasoning_effort，未设置则省略', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const makeFetch = (): typeof fetch =>
+      (async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response('data: [DONE]\n\n', { status: 200 });
+      }) as typeof fetch;
+    const base = {
+      baseURL: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'm',
+      messages: [{ role: 'user' as const, content: 'hi' }],
+    };
+    for await (const _ of chatStream({
+      ...base,
+      reasoningEffort: 'high',
+      fetchImpl: makeFetch(),
+    })) {
+      /* noop */
+    }
+    for await (const _ of chatStream({
+      ...base,
+      reasoningEffort: 'none',
+      fetchImpl: makeFetch(),
+    })) {
+      /* noop */
+    }
+    for await (const _ of chatStream({ ...base, fetchImpl: makeFetch() })) {
+      /* noop */
+    }
+    expect(bodies[0].reasoning_effort).toBe('high');
+    expect(bodies[1].reasoning_effort).toBe('none');
+    expect('reasoning_effort' in bodies[2]).toBe(false);
+  });
+
   it('跨 TCP 分包（流分多次 enqueue）也能正确解析', async () => {
     const pieces = [
       'data: {"choices":[{"delta":{"content":"AB',

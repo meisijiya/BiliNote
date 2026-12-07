@@ -58,6 +58,7 @@ import {
   type VideoContextInfo,
 } from '../../lib/messages';
 import type { Completeness } from '../../lib/chat';
+import type { ReasoningEffort } from '../../lib/llm';
 import { hasQaSection, mergeCourseIntoNote } from '../../lib/chat';
 import {
   analysisToMarkdown,
@@ -207,6 +208,7 @@ export default function App() {
 
   // ---- 笔记风格 / 内容字号 / 课程库（跨域只读） ----
   const [style, setStyle] = useState<NoteStyle>('standard');
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort | ''>('');
   const [contentScale, setContentScale] = useState(13);
   const [library, setLibrary] = useState<LibraryCourse[] | null>(null);
   const [viewing, setViewing] = useState<{
@@ -282,6 +284,7 @@ export default function App() {
   useEffect(() => {
     void getPrefs().then((p) => {
       setStyle(p.defaultStyle);
+      setReasoningEffort(p.reasoningEffort ?? '');
       setContentScale(p.contentScale);
     });
   }, []);
@@ -546,6 +549,7 @@ export default function App() {
       p: c.p,
       force,
       style,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(transcribe ? { transcribe: true } : {}),
     });
   };
@@ -912,6 +916,11 @@ export default function App() {
   const switchStyle = (next: NoteStyle) => {
     setStyle(next);
     void setPrefs({ defaultStyle: next });
+  };
+
+  const switchReasoningEffort = (next: ReasoningEffort | '') => {
+    setReasoningEffort(next);
+    void setPrefs({ reasoningEffort: next || undefined });
   };
 
   const SCALES = [12, 13, 14, 16, 18];
@@ -1306,6 +1315,27 @@ export default function App() {
               </div>
             </div>
 
+            {status !== 'analyzing' && (
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <span className="text-xs text-ink-2 dark:text-ink-2-dark">思考程度</span>
+                <select
+                  value={reasoningEffort}
+                  onChange={(e) =>
+                    switchReasoningEffort(e.target.value as ReasoningEffort | '')
+                  }
+                  title="覆盖模型配置的 reasoning_effort，同时作用于课程分析与对话"
+                  className="cursor-pointer rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-1.5 py-1 text-xs text-ink-2 dark:text-ink-2-dark outline-none"
+                >
+                  <option value="">跟随模型配置</option>
+                  <option value="none">关闭思考</option>
+                  <option value="low">低</option>
+                  <option value="medium">中</option>
+                  <option value="high">高</option>
+                  <option value="max">最大</option>
+                </select>
+              </div>
+            )}
+
             {status === 'ready' && (
               <Button
                 variant="primary"
@@ -1409,7 +1439,9 @@ export default function App() {
                 <CircleCheckBigIcon size={14} className="shrink-0 text-emerald-500" />
                 <span className="truncate">
                   {cached ? '缓存结果' : '分析完成'}
-                  {cached && cachedModel ? ` · ${cachedModel}` : ''}
+                  {cached && cachedModel
+                    ? ` · ${cachedModel.replace(/#r=(?:none|low|medium|high|max)$/, '')}`
+                    : ''}
                   {result.tokenUsage && ` · 输入约 ${result.tokenUsage.estimatedInput} tokens`}
                 </span>
                 {subtitleSource === 'stt' && <Badge tone="neutral">字幕为 AI 转写</Badge>}

@@ -7,6 +7,7 @@
 import { browser } from 'wxt/browser';
 import type { UiPrefs } from '../types';
 import { DEFAULT_PREFS } from '../types';
+import type { ReasoningEffort } from '../llm/client';
 
 export interface ModelProfile {
   id: string;
@@ -14,6 +15,8 @@ export interface ModelProfile {
   baseURL: string;
   apiKey: string;
   defaultModel: string;
+  /** 可选：OpenAI 兼容 reasoning_effort；缺省表示不发送 */
+  reasoningEffort?: ReasoningEffort;
   /** 最近一次拉取到的模型列表（缓存展示） */
   models: string[];
   createdAt: number;

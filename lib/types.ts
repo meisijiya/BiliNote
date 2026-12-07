@@ -1,10 +1,13 @@
 /** 全局共享类型与默认值 */
 import type { NoteStyle } from './summarize/style';
+import type { ReasoningEffort } from './llm/client';
 
 
 export interface UiPrefs {
   /** 当前激活的模型 Profile id */
   activeProfileId?: string;
+  /** 课程页选择的思考程度；缺省 = 跟随模型 Profile 配置 */
+  reasoningEffort?: ReasoningEffort;
   theme: 'system' | 'light' | 'dark';
   /** 模型上下文预算（token），用于分块 */
   contextBudget: number;

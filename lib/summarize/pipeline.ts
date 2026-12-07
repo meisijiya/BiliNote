@@ -8,7 +8,13 @@
  */
 import type { Cue } from '../bilibili/types';
 import type { DanmakuItem } from '../bilibili/danmaku';
-import { chatStream, chatOnce, LLMError, type ChatMessage } from '../llm';
+import {
+  chatStream,
+  chatOnce,
+  LLMError,
+  type ChatMessage,
+  type ReasoningEffort,
+} from '../llm';
 import { parseTimestamp } from '../types';
 import { chunkCues, cuesText, estimateTokens, type CueChunk } from './chunk';
 import { mapPrompt, reducePrompt, repairPrompt } from './prompts';
@@ -30,7 +36,12 @@ export interface SummarizeParams {
   duration: number;
   videoTitle: string;
   partTitle?: string;
-  llm: { baseURL: string; apiKey: string; model: string };
+  llm: {
+    baseURL: string;
+    apiKey: string;
+    model: string;
+    reasoningEffort?: ReasoningEffort;
+  };
   /** 模型上下文预算（token），默认 8000 */
   contextBudget?: number;
   /** 可选：弹幕采样，作为 reduce 阶段的「弹幕高光」辅助上下文 */
