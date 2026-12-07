@@ -19,7 +19,7 @@ import type { ChatMessage, ChatStreamOutcome } from '../lib/llm';
 import {
   buildSilentWav,
   isSttConfig,
-  MAX_STT_FILE_BYTES,
+  sttLimit,
   SttError,
   transcribeAudio,
 } from '../lib/transcribe';
@@ -955,11 +955,13 @@ function launchJob(job: AnalysisJob): void {
           if (!stt || !isSttConfig(stt.baseURL, stt.apiKey, stt.model)) {
             emitScoped({
               type: 'error',
-              message: '请先在设置页配置语音转写服务（支持 Groq 等 OpenAI 兼容端点）',
+              message: '请先在设置页配置语音转写服务（支持 OpenAI 兼容端点与阿里云百炼）',
               ...scope,
             });
             return;
           }
+          const sttProvider = stt.provider ?? 'openai';
+          const limit = sttLimit(sttProvider, stt.model);
           const emitStage = (stage: TranscribeStage, percent?: number) =>
             emitScoped({
               type: 'transcribe-stage',
@@ -967,24 +969,35 @@ function launchJob(job: AnalysisJob): void {
               ...(percent !== undefined ? { percent } : {}),
               ...scope,
             });
-          emitStage('download', 0);
-          const track = await getAudioTrack(raw.bvid, cid, { duration });
-          // 估算体积超限：下载前就拒绝，避免白拉几十 MB（Phase 1 仅单文件 ≤25MB）
-          if (track.sizeMB * 1024 * 1024 > MAX_STT_FILE_BYTES) {
-            throw new SttError('file_too_large', `约 ${track.sizeMB.toFixed(1)}MB（估算）`);
+          if (limit.maxDurationSec && duration > limit.maxDurationSec) {
+            throw new SttError(
+              'audio_too_long',
+              `约 ${Math.ceil(duration / 60)} 分钟（上限 ${Math.ceil(limit.maxDurationSec / 60)} 分钟）`,
+            );
           }
+          const track = await getAudioTrack(raw.bvid, cid, { duration });
+          // 估算体积超限：下载前就拒绝，避免白拉几十 MB（Phase 1 仅单文件）
+          if (track.sizeMB * 1024 * 1024 > limit.maxBytes) {
+            throw new SttError(
+              'file_too_large',
+              `约 ${track.sizeMB.toFixed(1)}MB（估算，上限 ${Math.round(limit.maxBytes / (1024 * 1024))}MB）`,
+            );
+          }
+          emitStage('download', 0);
           const audio = await downloadAudio(track.url, {
             signal,
             onProgress: (percent) => emitStage('download', percent),
           });
           emitStage('stt');
           const { cues: sttCues, text } = await transcribeAudio({
+            provider: sttProvider,
             baseURL: stt.baseURL,
             apiKey: stt.apiKey,
             model: stt.model,
             bytes: audio.bytes,
             filename: track.mimeType === 'video/mp4' ? 'audio.mp4' : 'audio.m4a',
             mimeType: track.mimeType,
+            durationSec: duration,
             signal,
           });
           const finalCues =
@@ -1199,12 +1212,14 @@ export default defineBackground(() => {
             // 设置页连通性测试：上传 1s 静音 WAV，能拿到 2xx 即视为端点/密钥可用
             const started = Date.now();
             await transcribeAudio({
+              provider: msg.provider,
               baseURL: msg.baseURL,
               apiKey: msg.apiKey,
               model: msg.model,
               bytes: buildSilentWav(1),
               filename: 'silence.wav',
               mimeType: 'audio/wav',
+              durationSec: 1,
             });
             sendResponse({ ok: true, data: { latencyMs: Date.now() - started } });
             return;

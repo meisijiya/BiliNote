@@ -7,6 +7,7 @@
 import { browser } from 'wxt/browser';
 import type { UiPrefs } from '../types';
 import { DEFAULT_PREFS } from '../types';
+import type { SttProvider } from '../transcribe/stt';
 import type { ReasoningEffort } from '../llm/client';
 
 export interface ModelProfile {
@@ -124,9 +125,11 @@ export async function clearNotionConfig(): Promise<void> {
   await browser.storage.local.remove(NOTION_KEY);
 }
 
-// ---------- 语音转写（STT，OpenAI 兼容 /audio/transcriptions；仅存 chrome.storage.local，不进入数据导出） ----------
+// ---------- 语音转写（STT，OpenAI 兼容 / 阿里云百炼；仅存 chrome.storage.local，不进入数据导出） ----------
 
 export interface SttConfig {
+  /** 缺省视为 openai，兼容旧配置 */
+  provider?: SttProvider;
   baseURL: string;
   apiKey: string;
   model: string;
@@ -136,7 +139,10 @@ const STT_KEY = 'sttConfig';
 
 export async function getSttConfig(): Promise<SttConfig | null> {
   const res = await browser.storage.local.get(STT_KEY);
-  return (res[STT_KEY] as SttConfig | undefined) ?? null;
+  const config = res[STT_KEY] as SttConfig | undefined;
+  if (!config) return null;
+  const provider: SttProvider = config.provider === 'aliyun' ? 'aliyun' : 'openai';
+  return { ...config, provider };
 }
 
 export async function saveSttConfig(config: SttConfig): Promise<void> {

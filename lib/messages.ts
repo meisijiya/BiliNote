@@ -11,6 +11,7 @@ import type {
   ToolMode,
 } from './chat/types';
 import type { ConnectorProfile } from './connectors/types';
+import type { SttProvider } from './transcribe/stt';
 import type { ReasoningEffort } from './llm/client';
 
 export interface PageInfo {
@@ -42,7 +43,7 @@ export type BgRequest =
   | { type: 'getPlaybackTime' }
   | { type: 'fetchModels'; baseURL: string; apiKey: string }
   | { type: 'testConnection'; baseURL: string; apiKey: string; model: string }
-  | { type: 'sttTest'; baseURL: string; apiKey: string; model: string }
+  | { type: 'sttTest'; provider?: SttProvider; baseURL: string; apiKey: string; model: string }
   | {
       type: 'reportVideoContext';
       context: { bvid: string; p: number; title: string; url: string };

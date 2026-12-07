@@ -86,7 +86,7 @@ async function fetchPlayurl(
 }
 
 /**
- * 取视频的最低码率音轨（单文件 ≤25MB 的转写上限下，最低码率最有机会装下）。
+ * 取视频的最低码率音轨（在转写服务的单文件上限内，最低码率最有机会装下）。
  * 优先 DASH（fnval=16）音频流；无 dash 时回退 fnval=1 的 durl（mp4 混流）。
  * 大小估算：dash 按 bandwidth(bps) ÷ 8 × 时长；durl 用接口 size 字段（缺失则 0 = 未知）。
  */

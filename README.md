@@ -24,7 +24,7 @@
 </div>
 
 > [!IMPORTANT]
-> BiliNote 默认读取 Bilibili 已提供的字幕，不会自动下载或上传媒体。只有无字幕且用户点击“使用语音转写（Beta）”时，扩展才会临时拉取当前分 P 的最低码率 DASH 音轨；无 DASH 时可能回退到 MP4 混流，并把该文件发送到用户配置的 OpenAI-compatible STT 服务。Phase 1 仅支持单文件不超过 25MB，暂不支持分段转写。
+> BiliNote 默认读取 Bilibili 已提供的字幕，不会自动下载或上传媒体。只有无字幕且用户点击“使用语音转写（Beta）”时，扩展才会临时拉取当前分 P 的最低码率 DASH 音轨；无 DASH 时可能回退到 MP4 混流，并把该文件发送到用户配置的 STT 服务（OpenAI 兼容端点或阿里云百炼）。Phase 1 仅支持单文件，暂不支持分段转写；不同厂商的时长 / 体积上限见设置页说明。
 
 > [!NOTE]
 > 本文档对应 `v0.2.0` 与当前 `main`。`v0.2.0` 新增笔记风格并存、可视化块、多视频并发与断点续跑，Obsidian 改为 Local REST API 直写，并适配 ima 新版接口字段；当前仍是 pre-alpha，建议开发者和早期用户试用。
@@ -57,7 +57,7 @@ flowchart LR
     Context --> Subtitle{"有可用字幕？"}
     Subtitle -->|"有"| Analyze["Map-Reduce 课程分析"]
     Subtitle -->|"无，用户选择"| Audio["临时拉取最低码率音轨"]
-    Audio --> STT["OpenAI-compatible STT"]
+    Audio --> STT["OpenAI-compatible / Bailian STT"]
     STT --> Analyze
     Analyze --> Course["大纲 / 分段 / 重点 / 时间锚点"]
     Course -->|"用户存为笔记"| Note["本地 Markdown 笔记"]
@@ -103,7 +103,7 @@ flowchart LR
     Worker <--> Bili["Bilibili APIs<br/>view · WBI · subtitles · danmaku · playurl"]
     Worker -->|"无字幕且用户选择"| AudioCDN["Bilibili Audio CDN<br/>temporary audio"]
     AudioCDN -->|"音频字节"| Worker
-    Worker -->|"音频"| STT["OpenAI-compatible STT<br/>/audio/transcriptions"]
+    Worker -->|"音频"| STT["STT 服务<br/>OpenAI 兼容 / 百炼"]
     Worker <--> LLM["OpenAI-compatible LLM<br/>Chat Completions · SSE"]
     Worker <--> Sync["Active Connector Router"]
     Sync --> Notion["Notion API"]
@@ -139,9 +139,9 @@ Background Service Worker 是网络和长任务的编排中心。Content Script 
 3. Bilibili Adapter 调用 view API 获取 `aid`、`cid`、标题、封面、UP 主和分 P 信息，并在 Dexie 更新视频记录。
 4. 字幕请求使用 WBI 签名。轨道选择顺序为：中文人工字幕、其他人工字幕、中文字幕、首个可用轨道。
 5. 字幕 CDN JSON 被归一化为 `Cue[]`，按 `bvid + cid` 存储并在 24 小时内复用。可选弹幕只作为辅助上下文；获取失败不会阻断字幕分析。
-6. 没有字幕时，Background 先返回 `no-subtitle`。用户可保持降级状态、重试字幕，或主动选择“使用语音转写（Beta）”。转写路径读取 playurl、优先选择最低码率 DASH 音轨；无 DASH 时回退首个 `video/mp4` 混流，临时载入内存并上传到配置的 STT 服务，再把 `verbose_json` segments 归一化为 `Cue[]`。
+6. 没有字幕时，Background 先返回 `no-subtitle`。用户可保持降级状态、重试字幕，或主动选择“使用语音转写（Beta）”。转写路径读取 playurl、优先选择最低码率 DASH 音轨；无 DASH 时回退首个 `video/mp4` 混流，临时载入内存并上传到配置的 STT 服务：OpenAI 兼容端点解析 `verbose_json` segments，阿里云百炼解析 DashScope 句子级时间戳，统一归一化为 `Cue[]`。
 
-转写结果以 `source: stt` 写入字幕缓存，24 小时内可直接复用并进入正常分析；过期记录不会因此立即物理删除。音频或 MP4 字节不写入 IndexedDB。下载前后都会执行 25MB 上限检查，Phase 1 超限即停止，不会静默截断或伪造字幕。
+转写结果以 `source: stt` 写入字幕缓存，24 小时内可直接复用并进入正常分析；过期记录不会因此立即物理删除。音频或 MP4 字节不写入 IndexedDB。下载前后都会执行当前厂商的上限检查（OpenAI 兼容 25MB；百炼单次 ≤5 分钟，qwen3-asr-flash 另限 10MB），超限即停止，不会静默截断或伪造字幕。
 
 ### 2. 课程分析
 
@@ -250,7 +250,7 @@ flowchart TD
 | **Kimi**（K2.5/K2.6 按量，行板会员 ¥49/月含等额 API 券） | 输入 ~¥3/百万级 | **¥0.05-0.08** | 答疑讲解 + 联网搜索（BiliNote 联网用其 `$web_search` 内置工具） |
 | **智谱 GLM**（Coding Plan 订阅；GLM-4 每月 100 万免费 tokens） | 订阅制 | 免费额度内 ¥0 | 已有 Coding Plan 可当分析主力；免费额度适合尝鲜 |
 | **阿里百炼订阅**（Qwen/GLM/Kimi K2.5 打包） | ~¥7.9/月 | 订阅内覆盖 | 低频用户最省心的包月 |
-| **语音转写（无字幕时）** | Groq / 硅基流动有免费额度；OpenAI whisper $0.006/分钟 | 30 分钟 ~¥0-1.3 | 转写费可能高于分析费，优先用免费额度（见上文「转写服务怎么选」） |
+| **语音转写（无字幕时）** | Groq / 硅基流动有免费额度；OpenAI whisper $0.006/分钟；百炼按音频时长计费 | 30 分钟 ~¥0-1.3 | 转写费可能高于分析费，优先用免费额度（见上文「转写服务怎么选」） |
 
 **分工建议**：总结/大纲（量最大、价格敏感）走 DeepSeek 或 MiniMax M3；答疑/讲解（质量敏感）走 Kimi K2.6 或 MiniMax M3；联网搜索走 Kimi。任务级模型路由（按任务自动分配）在路线图上；当前切换激活 Profile 即可。
 
@@ -295,7 +295,7 @@ Dexie 数据库名为 `bilinote`：
 
 | 存储域 | 内容 | 是否进入浏览器同步 |
 | --- | --- | --- |
-| `chrome.storage.local` | 模型 Profile 与 API Key、语音转写 baseURL / API Key / model、Notion Token、Connector Profile 与凭据 | 否 |
+| `chrome.storage.local` | 模型 Profile 与 API Key、语音转写 provider / baseURL / API Key / model、Notion Token、Connector Profile 与凭据 | 否 |
 | `chrome.storage.sync` | 主题、激活模型、上下文预算、分析与 Chat 偏好、数据边界开关 | 浏览器开启同步时可能同步 |
 
 数据导出包含业务表和偏好，不包含模型 API Key、语音转写 API Key、Notion Token、MCP Token、ima 凭据等连接配置。清空本地数据会删除 Dexie、`storage.local` 和 `storage.sync`，界面要求二次确认。
@@ -365,7 +365,7 @@ pnpm build
 - pnpm；
 - Chrome；当前仓库只构建并验证 Chrome MV3，其他 Chromium 浏览器未形成兼容性承诺；
 - 一个 OpenAI Chat Completions compatible 模型服务，以及自己的 API Key；
-- 一个 Bilibili 视频；无可用字幕时，需要另行配置 OpenAI-compatible 语音转写服务。
+- 一个 Bilibili 视频；无可用字幕时，需要另行配置 OpenAI 兼容或阿里云百炼的语音转写服务。
 
 ### 从源码运行
 
@@ -395,7 +395,7 @@ pnpm build
 
 构建产物位于 `.output/chrome-mv3`，可按相同步骤加载。`pnpm zip` 用于生成可分发压缩包。
 
-### 为无字幕视频配置 Groq 语音转写
+### 为无字幕视频配置语音转写
 
 [Groq](https://groq.com/) 的 GroqCloud 提供可免费开始的 Free tier 和 OpenAI-compatible Speech-to-Text。当前 BiliNote 配置示例，无需修改 `.env`：
 
@@ -405,23 +405,36 @@ pnpm build
 | `API Key` | 从 Groq Console 创建的 `gsk_...` |
 | `model` | `whisper-large-v3-turbo`（速度优先）或 `whisper-large-v3`（准确率优先） |
 
-1. 打开 Options → “语音转写（Beta）”，填入三项配置；
+1. 打开 Options → “语音转写（Beta）”，选择服务商并填入 baseURL、API Key、模型；
 2. 点击“测试”。扩展会先申请 Groq origin 权限，再发送 1 秒本地生成的静音 WAV；该请求也会消耗服务额度；
 3. 测试成功后保存；
 4. 打开无字幕视频并发起分析，出现 `no-subtitle` 后点击“使用语音转写（Beta）”。
 
-当前实现按单文件 25MB 上限工作，不做切片。超长视频可能因最低码率音轨仍超限而无法转写；无 DASH 时还可能上传 MP4 混流。转写成功后只保存归一化文字与时间段，24 小时内复用，不保存媒体字节。Groq 免费额度、速率限制、价格和模型可用性可能变化，以其官网与 [Speech-to-Text 文档](https://console.groq.com/docs/speech-to-text)为准。
+阿里云百炼的配置：
+
+| 字段 | 示例 |
+| --- | --- |
+| 服务商 | 阿里云百炼 |
+| `baseURL` | `https://dashscope.aliyuncs.com/api/v1`（也可用业务空间专属域名） |
+| `API Key` | 百炼控制台创建的 API Key |
+| `model` | `qwen-audio-3.1-asr-flash`（句子级时间戳）或 `qwen3-asr-flash`（更快，无时间戳） |
+
+百炼走 DashScope 同步接口，音频以 Base64 data URI 上传，单次上限 5 分钟；测试同样发送 1 秒静音 WAV。
+
+OpenAI 兼容端点按单文件 25MB 上限工作；百炼按单次 5 分钟（`qwen3-asr-flash` 另限 10MB）工作，两者都不做切片。超长视频可能因音轨超限而无法转写；无 DASH 时还可能上传 MP4 混流。转写成功后只保存归一化文字与时间段，24 小时内复用，不保存媒体字节。Groq 免费额度、速率限制、价格和模型可用性可能变化，以其官网与 [Speech-to-Text 文档](https://console.groq.com/docs/speech-to-text)为准。
 
 #### 转写服务怎么选（按推荐排序）
 
-| 推荐 | baseURL / model | 适合谁 | 注意 |
+| 推荐 | 服务商 / baseURL / model | 适合谁 | 注意 |
 | --- | --- | --- | --- |
-| **首选 · Groq** | `https://api.groq.com/openai/v1` + `whisper-large-v3-turbo`（或 `whisper-large-v3`） | 想要「免费 + 全时间戳」的组合 | 原生 OpenAI 兼容，返回逐段时间戳（大纲时间跳转全可用）；有 Free tier；国内直连稳定性因网络而异，不通可走你信任的中转站 |
-| **国内直连首选 · 硅基流动** | `https://api.siliconflow.cn/v1` + `FunAudioLLM/SenseVoiceSmall` | Groq 连不上、追求中文识别质量 | 中文识别率顶尖且有免费额度；但当前以纯文本返回为主，无逐段时间戳时会降级为整段单条字幕——大纲/总结照常，**时间点跳转受限** |
-| **备选 · OpenAI** | `https://api.openai.com/v1` + `whisper-1` 或 `gpt-4o-mini-transcribe` | 已有 OpenAI 账号与可用网络 | 官方参考实现、时间戳齐全 |
-| **暂不兼容** | 讯飞（WebSocket 私有协议）、腾讯 ASR（私有协议）、阿里 paraformer（需先传 OSS 再异步任务） | — | 不是 OpenAI 兼容直传，当前版本装不进去 |
+| **首选 · Groq** | OpenAI 兼容 · `https://api.groq.com/openai/v1` + `whisper-large-v3-turbo`（或 `whisper-large-v3`） | 想要「免费 + 全时间戳」的组合 | 原生 OpenAI 兼容，返回逐段时间戳（大纲时间跳转全可用）；有 Free tier；国内直连稳定性因网络而异，不通可走你信任的中转站 |
+| **国内直连 · 硅基流动** | OpenAI 兼容 · `https://api.siliconflow.cn/v1` + `FunAudioLLM/SenseVoiceSmall` | Groq 连不上、追求中文识别质量 | 中文识别率顶尖且有免费额度；但当前以纯文本返回为主，无逐段时间戳时会降级为整段单条字幕——大纲/总结照常，**时间点跳转受限** |
+| **中文识别 · 阿里云百炼** | 百炼 · `https://dashscope.aliyuncs.com/api/v1` + `qwen-audio-3.1-asr-flash` | 需要中文 / 方言识别与句子级时间戳 | DashScope 同步接口，Base64 上传，单次 ≤5 分钟；扩展侧下载仍按 25MB 控制。`qwen3-asr-flash` 也支持，但单次 ≤10MB 且不返回时间戳 |
+| **备选 · OpenAI** | OpenAI 兼容 · `https://api.openai.com/v1` + `whisper-1` 或 `gpt-4o-mini-transcribe` | 已有 OpenAI 账号与可用网络 | 官方参考实现、时间戳齐全 |
+| **暂不兼容 · DeepSeek ASR** | `https://api.deepseek.com` + `/v1/tools/asr` | — | 官方只接受 16 位 PCM WAV 或 Ogg Opus、≤8MiB、≤120 秒，且响应只有整段文本、没有时间戳；B 站 DASH 音轨是 AAC/M4A，当前链路无法直接上传。需要先做转码与分段，属于独立的媒体管线 |
+| **暂不兼容** | 讯飞（WebSocket 私有协议）、腾讯 ASR（私有协议）、阿里 paraformer（需先传 OSS 再异步任务） | — | 不是当前支持的两种直传协议，装不进去 |
 
-你已有的 **MiniMax / Kimi / DeepSeek / 小米 token 不能用于语音转写**——它们都不提供 OpenAI 兼容的 `/audio/transcriptions` 端点（DeepSeek 纯文本；Kimi 的 Kimi-Audio 为开源自部署模型、平台无托管转写 API；MiniMax 公开 API 以 TTS 为主；小米无公开 STT API）。它们继续用作课程分析与答疑（Kimi 同时负责联网搜索）正合适；转写单独配一家即可。
+**MiniMax / Kimi / 小米 token 不能用于语音转写**：Kimi 的 Kimi-Audio 为开源自部署模型、平台无托管转写 API；MiniMax 公开 API 以 TTS 为主；小米无公开 STT API。它们继续用作课程分析与答疑（Kimi 同时负责联网搜索）正合适；转写单独配一家即可。DeepSeek 已有 ASR，但受上面的格式 / 时长 / 时间戳限制。
 
 ### 连接 Obsidian
 
@@ -468,7 +481,7 @@ BiliNote/
 │   ├── bilibili/              # URL、WBI、视频、字幕、弹幕与音轨
 │   ├── summarize/             # 分块、Prompt、Map-Reduce 与校验
 │   ├── llm/                   # OpenAI-compatible Client 与 SSE
-│   ├── transcribe/            # OpenAI-compatible STT 与转写错误映射
+│   ├── transcribe/            # OpenAI 兼容 / 百炼 STT 与转写错误映射
 │   ├── chat/                  # 上下文、Prompt、存储、联网与笔记写入
 │   ├── storage/               # Dexie 与 chrome.storage
 │   ├── notion/                # Notion Client、Markdown 转 blocks、同步

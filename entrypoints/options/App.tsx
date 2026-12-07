@@ -33,7 +33,7 @@ import {
   type ModelProfile,
   type SttConfig,
 } from '../../lib/storage';
-import { isSttConfig } from '../../lib/transcribe';
+import { isSttConfig, STT_PROVIDERS, type SttProvider } from '../../lib/transcribe';
 import { NOTE_STYLES, type NoteStyle } from '../../lib/summarize';
 import type { ReasoningEffort } from '../../lib/llm';
 import { insecureHttpError, originPattern } from '../../lib/host-permissions';
@@ -126,7 +126,12 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<string>(SECTIONS[0].id);
 
   // ---- 语音转写（STT，Beta）----
-  const [sttForm, setSttForm] = useState({ baseURL: '', apiKey: '', model: '' });
+  const [sttForm, setSttForm] = useState({
+    provider: 'openai' as SttProvider,
+    baseURL: STT_PROVIDERS.openai.baseURL,
+    apiKey: '',
+    model: STT_PROVIDERS.openai.model,
+  });
   /** 已保存的语音转写配置（在「已保存的配置」列表中展示） */
   const [savedStt, setSavedStt] = useState<SttConfig | null>(null);
   const [sttMessage, setSttMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -163,7 +168,14 @@ export default function App() {
     setPrivSubtitles(prefs.privacySendSubtitles);
     setPrivNote(prefs.privacySendNoteExcerpt);
     setPrivMeta(prefs.privacySendPlaybackMeta);
-    if (stt) setSttForm(stt);
+    if (stt) {
+      setSttForm({
+        provider: stt.provider ?? 'openai',
+        baseURL: stt.baseURL,
+        apiKey: stt.apiKey,
+        model: stt.model,
+      });
+    }
     setSavedStt(stt ?? null);
   }, []);
 
@@ -338,6 +350,11 @@ export default function App() {
   const sttField = (k: 'baseURL' | 'apiKey' | 'model') => (e: { target: { value: string } }) =>
     setSttForm((f) => ({ ...f, [k]: e.target.value }));
 
+  const onSttProvider = (provider: SttProvider) => {
+    const spec = STT_PROVIDERS[provider];
+    setSttForm((f) => ({ ...f, provider, baseURL: spec.baseURL, model: spec.model }));
+  };
+
   const sttValid = isSttConfig(sttForm.baseURL, sttForm.apiKey, sttForm.model);
 
   const onSttTest = async () => {
@@ -351,6 +368,7 @@ export default function App() {
       }
       const { latencyMs } = (await callBg({
         type: 'sttTest',
+        provider: sttForm.provider,
         baseURL: sttForm.baseURL.trim(),
         apiKey: sttForm.apiKey.trim(),
         model: sttForm.model.trim(),
@@ -383,11 +401,13 @@ export default function App() {
         return;
       }
       await saveSttConfig({
+        provider: sttForm.provider,
         baseURL: sttForm.baseURL.trim(),
         apiKey: sttForm.apiKey.trim(),
         model: sttForm.model.trim(),
       });
       setSavedStt({
+        provider: sttForm.provider,
         baseURL: sttForm.baseURL.trim(),
         apiKey: sttForm.apiKey.trim(),
         model: sttForm.model.trim(),
@@ -402,7 +422,12 @@ export default function App() {
 
   const onSttClear = async () => {
     await clearSttConfig();
-    setSttForm({ baseURL: '', apiKey: '', model: '' });
+    setSttForm({
+      provider: 'openai',
+      baseURL: STT_PROVIDERS.openai.baseURL,
+      apiKey: '',
+      model: STT_PROVIDERS.openai.model,
+    });
     setSavedStt(null);
     setSttMessage({ kind: 'ok', text: '已清除语音转写配置' });
   };
@@ -555,7 +580,7 @@ export default function App() {
                       <Badge tone="neutral">STT</Badge>
                     </p>
                     <p className="mt-0.5 truncate text-xs text-ink-2 dark:text-ink-2-dark">
-                      {savedStt.baseURL} ·{' '}
+                      {STT_PROVIDERS[savedStt.provider ?? 'openai'].label} · {savedStt.baseURL} ·{' '}
                       <span className="font-mono tnum">{maskKey(savedStt.apiKey)}</span> · 模型{' '}
                       {savedStt.model}
                     </p>
@@ -811,14 +836,31 @@ export default function App() {
             <SectionTitle icon={<SparklesIcon />} title="语音转写（Beta）" />
             <p className="mb-3 text-xs text-ink-2 dark:text-ink-2-dark">
               无字幕视频可走语音转写：拉取视频音轨，发送到你配置的转写服务（音频将发送至该服务）。
-              支持 Groq 等 OpenAI 兼容端点；单文件 ≤25MB。
+              支持 OpenAI 兼容端点与阿里云百炼；具体单文件 / 时长上限见厂商说明。
             </p>
             <div className="space-y-3">
               <label className="block text-xs font-medium text-ink-2 dark:text-ink-2-dark">
-                baseURL（OpenAI 兼容端点）
+                服务商
+                <select
+                  className="mt-1 h-9 w-full rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-3 text-sm text-ink dark:text-ink-dark outline-none transition-colors duration-150 focus:border-brand-500 focus:ring-2 focus:ring-brand-ring dark:focus:ring-brand-ring-dark"
+                  value={sttForm.provider}
+                  onChange={(e) => onSttProvider(e.target.value as SttProvider)}
+                >
+                  {(Object.keys(STT_PROVIDERS) as SttProvider[]).map((p) => (
+                    <option key={p} value={p}>
+                      {STT_PROVIDERS[p].label}
+                    </option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-xs font-normal text-ink-3 dark:text-ink-3-dark">
+                  {STT_PROVIDERS[sttForm.provider].note}
+                </span>
+              </label>
+              <label className="block text-xs font-medium text-ink-2 dark:text-ink-2-dark">
+                baseURL
                 <Input
                   className="mt-1 font-mono"
-                  placeholder="https://api.groq.com/openai/v1"
+                  placeholder={STT_PROVIDERS[sttForm.provider].baseURL}
                   value={sttForm.baseURL}
                   onChange={sttField('baseURL')}
                 />
@@ -828,7 +870,7 @@ export default function App() {
                 <Input
                   className="mt-1 font-mono"
                   type="password"
-                  placeholder="gsk_..."
+                  placeholder="sk-..."
                   value={sttForm.apiKey}
                   onChange={sttField('apiKey')}
                 />
@@ -837,7 +879,7 @@ export default function App() {
                 模型
                 <Input
                   className="mt-1 font-mono"
-                  placeholder="whisper-large-v3"
+                  placeholder={STT_PROVIDERS[sttForm.provider].model}
                   value={sttForm.model}
                   onChange={sttField('model')}
                 />

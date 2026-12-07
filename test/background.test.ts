@@ -654,6 +654,7 @@ describe('ANALYZE_PORT 语音转写（无字幕 + transcribe:true）', () => {
     // 转写参数来自设置页配置
     expect(control.transcribeCalls).toHaveLength(1);
     expect(control.transcribeCalls[0]).toMatchObject({
+      provider: 'openai',
       baseURL: 'https://api.groq.com/openai/v1',
       model: 'whisper-large-v3',
       mimeType: 'audio/mp4',
@@ -709,6 +710,27 @@ describe('ANALYZE_PORT 语音转写（无字幕 + transcribe:true）', () => {
     const rows = await db.subtitles.toArray();
     expect(rows[0].cues).toEqual([{ start: 0, end: 300, text: '整段文本' }]);
     expect(control.summarizeCalls).toHaveLength(1);
+  });
+
+  it('百炼单次上限 5 分钟：下载前拒绝，错误提示上限', async () => {
+    await saveSttConfig({
+      provider: 'aliyun',
+      baseURL: 'https://dashscope.aliyuncs.com/api/v1',
+      apiKey: 'dashscope-test-key',
+      model: 'qwen-audio-3.1-asr-flash',
+    });
+    control.videoInfo = videoInfoFor('BV1sttlong', [
+      { cid: 78, page: 1, part: '', duration: 360 },
+    ]);
+    const port = connectPort(ANALYZE_PORT);
+    port.send({ type: 'analyze', bvid: 'BV1sttlong', p: 1, force: true, transcribe: true });
+    await waitForEvent(port, 'error');
+
+    const err = port.events.find((e) => e.type === 'error');
+    expect(String(err?.message)).toContain('5 分钟');
+    expect(control.getAudioTrackCalls).toBe(0);
+    expect(control.downloadAudioCalls).toBe(0);
+    expect(control.transcribeCalls).toHaveLength(0);
   });
 
   it('transcribe 缺省：无字幕仍走 no-subtitle（旧行为不变）', async () => {

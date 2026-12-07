@@ -24,7 +24,7 @@ An open-source, local-first, BYOK browser extension. It prefers existing video s
 </div>
 
 > [!IMPORTANT]
-> BiliNote reads subtitles already provided by Bilibili by default and never downloads or uploads media automatically. Only when no subtitle is available and the user clicks “Use speech-to-text (Beta)” does the extension temporarily fetch the lowest-bitrate DASH audio for the current part, or fall back to an MP4 mixed stream when DASH is unavailable, and send that file to a user-configured OpenAI-compatible STT service. Phase 1 supports one file up to 25 MB and does not split longer media.
+> BiliNote reads subtitles already provided by Bilibili by default and never downloads or uploads media automatically. Only when no subtitle is available and the user clicks “Use speech-to-text (Beta)” does the extension temporarily fetch the lowest-bitrate DASH audio for the current part, or fall back to an MP4 mixed stream when DASH is unavailable, and send that file to a user-configured STT service (OpenAI-compatible endpoint or Alibaba Cloud Bailian). Phase 1 supports one file only and does not split longer media; provider-specific duration/size limits are shown in Options.
 
 > [!NOTE]
 > This document covers `v0.2.0` and the current `main`. Version `v0.2.0` adds co-existing note styles, visual blocks, concurrent analysis with resume after service-worker suspension, Obsidian writes through the Local REST API, and ima's current API fields. It remains a pre-alpha release intended for developers and early adopters.
@@ -57,7 +57,7 @@ flowchart LR
     Context --> Subtitle{"usable subtitles?"}
     Subtitle -->|"yes"| Analyze["Map-Reduce course analysis"]
     Subtitle -->|"no, user opts in"| Audio["temporarily fetch lowest-bitrate audio"]
-    Audio --> STT["OpenAI-compatible STT"]
+    Audio --> STT["OpenAI-compatible / Bailian STT"]
     STT --> Analyze
     Analyze --> Course["outline / sections / key points / timestamps"]
     Course -->|"user saves as note"| Note["local Markdown note"]
@@ -103,7 +103,7 @@ flowchart LR
     Worker <--> Bili["Bilibili APIs<br/>view · WBI · subtitles · danmaku · playurl"]
     Worker -->|"no subtitles + user opt-in"| AudioCDN["Bilibili Audio CDN<br/>temporary audio"]
     AudioCDN -->|"audio bytes"| Worker
-    Worker -->|"audio"| STT["OpenAI-compatible STT<br/>/audio/transcriptions"]
+    Worker -->|"audio"| STT["STT service<br/>OpenAI-compatible / Bailian"]
     Worker <--> LLM["OpenAI-compatible LLM<br/>Chat Completions · SSE"]
     Worker <--> Sync["Active Connector Router"]
     Sync --> Notion["Notion API"]
@@ -141,7 +141,7 @@ The Background Service Worker is the orchestration center for network and long-r
 5. Subtitle CDN JSON is normalized into `Cue[]` and reused for 24 hours by `bvid + cid`. Expiry is a TTL read rule: an expired row is ignored rather than physically deleted at the 24-hour boundary. Optional danmaku is supplemental; a danmaku failure does not block subtitle analysis.
 6. Without subtitles, Background first emits `no-subtitle`. The user can keep the degraded state, retry subtitles, or explicitly choose “Use speech-to-text (Beta).” The STT path reads playurl, chooses the lowest-bitrate DASH audio, and falls back to the first `video/mp4` mixed stream when DASH audio is unavailable. It temporarily downloads and uploads that file to the configured STT service, then normalizes `verbose_json` segments into `Cue[]`.
 
-The transcription is stored in the same subtitle cache with `source: stt` and the same 24-hour reuse TTL; audio or MP4 bytes are never written to IndexedDB. Size is checked before and after download. Phase 1 stops when the file exceeds 25 MB instead of truncating media or inventing subtitles.
+The transcription is stored in the same subtitle cache with `source: stt` and the same 24-hour reuse TTL; audio or MP4 bytes are never written to IndexedDB. Size is checked before and after download. The download is checked against the selected provider's limit (25 MB for OpenAI-compatible; 5 minutes for Bailian, with a 10 MB cap for `qwen3-asr-flash`) instead of truncating media or inventing subtitles.
 
 ### 2. Course analysis
 
@@ -338,7 +338,7 @@ pnpm build
 - pnpm;
 - Chrome. The repository currently builds and verifies Chrome MV3 only; compatibility with other Chromium browsers is not guaranteed;
 - an OpenAI Chat Completions compatible model service and your own API key;
-- a Bilibili video; without usable subtitles, an OpenAI-compatible speech-to-text service must be configured separately.
+- a Bilibili video; without usable subtitles, an OpenAI-compatible or Alibaba Cloud Bailian speech-to-text service must be configured separately.
 
 ### Run from source
 
@@ -368,7 +368,7 @@ pnpm build
 
 The unpacked output is `.output/chrome-mv3`. Load it with the same browser flow. Use `pnpm zip` to create a distributable archive.
 
-### Configure Groq speech-to-text for videos without subtitles
+### Configure speech-to-text for videos without subtitles
 
 [Groq](https://groq.com/) provides a GroqCloud Free tier that is free to start and OpenAI-compatible Speech-to-Text. This BiliNote setup does not require editing `.env`:
 
@@ -378,12 +378,23 @@ The unpacked output is `.output/chrome-mv3`. Load it with the same browser flow.
 | `API Key` | A `gsk_...` key created in Groq Console |
 | `model` | `whisper-large-v3-turbo` for speed, or `whisper-large-v3` for accuracy |
 
-1. Open Options → “Speech-to-text (Beta)” and enter all three values.
+1. Open Options → “Speech-to-text (Beta)”, choose a provider, and fill in baseURL, API key, and model.
 2. Select Test. The extension requests permission for the Groq origin, then makes a real network request containing a locally generated one-second silent WAV; the request may consume service quota.
 3. Save the configuration after the test succeeds. Saving rejects non-loopback `http://` endpoints; use HTTPS for remote services.
 4. Start analysis on a video without subtitles. After `no-subtitle` appears, select “Use speech-to-text (Beta).”
 
-The current implementation uses a single-file 25 MB limit and does not split audio. Long videos may remain too large even after selecting the lowest-bitrate track; when DASH audio is absent, the fallback `video/mp4` mixed stream is usually larger. A successful transcription caches only normalized text and time segments for a 24-hour reuse TTL; it does not store media bytes, and expiry does not physically delete the row at exactly 24 hours. Groq Free tier quotas, rate limits, pricing, and model availability may change; follow its website and [Speech-to-Text documentation](https://console.groq.com/docs/speech-to-text).
+Alibaba Cloud Bailian configuration:
+
+| Field | Example |
+| --- | --- |
+| Provider | Alibaba Cloud Bailian |
+| `baseURL` | `https://dashscope.aliyuncs.com/api/v1` (workspace-specific domains also work) |
+| `API Key` | An API key created in the Bailian console |
+| `model` | `qwen-audio-3.1-asr-flash` (sentence timestamps) or `qwen3-asr-flash` (faster, no timestamps) |
+
+Bailian uses the synchronous DashScope endpoint with a Base64 data URI, limited to 5 minutes per request. The Test button also sends the one-second silent WAV.
+
+The OpenAI-compatible path uses a single-file 25 MB limit; Bailian is limited to 5 minutes per request (`qwen3-asr-flash` is additionally limited to 10 MB). Neither path splits audio. Long videos may remain too large even after selecting the lowest-bitrate track; when DASH audio is absent, the fallback `video/mp4` mixed stream is usually larger. A successful transcription caches only normalized text and time segments for a 24-hour reuse TTL; it does not store media bytes, and expiry does not physically delete the row at exactly 24 hours. Groq Free tier quotas, rate limits, pricing, and model availability may change; follow its website and [Speech-to-Text documentation](https://console.groq.com/docs/speech-to-text).
 
 ### Connect Obsidian
 
@@ -430,7 +441,7 @@ BiliNote/
 │   ├── bilibili/              # URL, WBI, video, subtitles, danmaku, and audio tracks
 │   ├── summarize/             # chunking, prompts, Map-Reduce, validation
 │   ├── llm/                   # OpenAI-compatible client and SSE
-│   ├── transcribe/            # OpenAI-compatible STT and transcription error mapping
+│   ├── transcribe/            # OpenAI-compatible / Bailian STT and error mapping
 │   ├── chat/                  # context, prompts, storage, web search, note writes
 │   ├── storage/               # Dexie and chrome.storage
 │   ├── notion/                # Notion client, Markdown-to-blocks, synchronization
