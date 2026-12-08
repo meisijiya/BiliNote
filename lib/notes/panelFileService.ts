@@ -15,6 +15,7 @@ import type {
   TrashNoteResult,
   TrashRestoreResult,
 } from './fileService';
+import type { ChangeBindingReport } from './bindingCopy';
 
 export function createPanelFileService(): FileService {
   return {
@@ -78,6 +79,10 @@ export function createPanelFileService(): FileService {
         op: 'cleanupTrash',
         before: options.before,
       });
+    },
+
+    changeBindingDirectory(): Promise<ChangeBindingReport> {
+      return requestFileFromPanel<ChangeBindingReport>({ op: 'changeBindingDirectory' });
     },
 
     async whenIdle(): Promise<void> {
