@@ -33,6 +33,10 @@ import {
   type ModelProfile,
   type SttConfig,
 } from '../../lib/storage';
+import {
+  buildExportPayload,
+  clearExtensionData,
+} from '../../lib/storage/dataManagement';
 import { isSttConfig, STT_PROVIDERS, type SttProvider } from '../../lib/transcribe';
 import { NOTE_STYLES, type NoteStyle } from '../../lib/summarize';
 import type { ReasoningEffort } from '../../lib/llm';
@@ -454,12 +458,11 @@ export default function App() {
           db.studyEvents.toArray(),
           getPrefs(),
         ]);
-      const payload = {
-        app: 'bilinote',
-        exportedAt: new Date().toISOString(),
-        tables: { videos, subtitles, summaries, notes, noteVersions, notionMappings, chatSessions, chatTopics, chatTurns, connectorSync, studyEvents },
+      // 笔记正文在笔记目录的 Markdown 文件里：导出只带元数据，避免产生第二份正文
+      const payload = buildExportPayload(
+        { videos, subtitles, summaries, notes, noteVersions, notionMappings, chatSessions, chatTopics, chatTurns, connectorSync, studyEvents },
         prefs,
-      };
+      );
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json',
       });
@@ -475,13 +478,22 @@ export default function App() {
   };
 
   const onClearAll = async () => {
-    if (!confirm('确定清空全部本地数据？包括笔记、分析缓存、模型配置与知识库连接凭据。')) return;
-    if (!confirm('此操作不可恢复，请再次确认。')) return;
+    if (
+      !confirm(
+        '确定清空全部本地数据？将删除分析缓存、模型配置、知识库连接凭据与目录绑定。\n\n笔记文件保留在笔记目录中，不会被删除；但目录句柄会被删除，需要重新绑定目录。',
+      )
+    )
+      return;
+    if (
+      !confirm(
+        '此操作不可恢复，请再次确认。清空后到「笔记目录」重新选择目录，插件会扫描已有笔记文件恢复列表。',
+      )
+    )
+      return;
     setDataBusy(true);
     try {
-      await db.delete();
-      await browser.storage.local.clear();
-      await browser.storage.sync.clear();
+      // 只删扩展数据（IndexedDB + chrome.storage），绝不碰笔记目录中的文件
+      await clearExtensionData();
       location.reload();
     } finally {
       setDataBusy(false);
@@ -953,9 +965,12 @@ export default function App() {
                 </Button>
               </div>
               <p className="text-xs text-ink-2 dark:text-ink-2-dark">
-                导出为 JSON（视频 / 字幕缓存 / 总结 / 笔记 / 问答会话 /
+                导出为 JSON（视频 / 字幕缓存 / 总结 / 笔记元数据 / 问答会话 /
                 同步映射与偏好），不包含 API Key 与知识库连接凭据（Notion 令牌 /
-                MCP Token / 语音转写 Key 等）。清空操作需二次确认且不可恢复。
+                MCP Token / 语音转写 Key 等），也不包含笔记正文与目录句柄。
+              </p>
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                笔记正文在笔记目录中的 Markdown 文件里，请自行备份该目录。清空本地数据只删扩展数据：笔记文件保留，但目录句柄会被删除，需要重新绑定目录后扫描恢复。
               </p>
             </div>
           </Card>

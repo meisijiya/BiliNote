@@ -13,6 +13,7 @@ export * from './pendingWrites';
 export * from './noteListView';
 export * from './manualSync';
 export * from './trash';
+export * from './scan';
 export { buildNoteIndexRow } from './noteIndexRow';
 export {
   noteStore,
@@ -22,5 +23,10 @@ export {
   restoreTrashEntry,
   purgeTrashEntry,
   ensureTrashCleanup,
+  rescanNotesDirectory,
 } from './activeStore';
-export type { NoteAccess, NoteStoreMode } from './activeStore';
+export type {
+  NoteAccess,
+  NoteStoreMode,
+  NotesRescanResult,
+} from './activeStore';
