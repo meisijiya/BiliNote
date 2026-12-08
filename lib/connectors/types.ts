@@ -72,7 +72,9 @@ export interface UpsertNoteInput {
   contentMd: string;
   /** 上次同步记录的外部文档 id；存在时连接器应优先更新而非新建 */
   externalId?: string;
-  /** notion 适配器专用：本地笔记 id（走 syncNoteToNotion 既有路径） */
+  /** notion 适配器专用：本地笔记身份（走 syncNoteToNotion 既有路径） */
+  noteKey?: string;
+  /** notion 适配器专用：旧数字行号（迁移完成前保留） */
   noteId?: number;
 }
 
@@ -226,7 +228,10 @@ export const CONNECTOR_PRESETS: ConnectorPreset[] = [
 export interface ConnectorDeps {
   fetchImpl?: typeof fetch;
   /** notion 专用：替换既有整页同步入口（默认 syncNoteWithStoredConfig） */
-  notionSync?: (noteId: number, force?: boolean) => Promise<import('../storage/db').NotionMappingRow>;
+  notionSync?: (
+    ref: import('../storage/db').SyncRef,
+    force?: boolean,
+  ) => Promise<import('../storage/db').NotionMappingRow>;
   /**
    * MCP 401 鉴权兜底重试成功后的 scheme 持久化出口（默认经 registry 写回 profile，
    * 见 mcpConnector.withAuthFallback）；测试注入 mock 以避免触碰 storage。

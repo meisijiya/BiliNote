@@ -17,7 +17,7 @@ export interface UiPrefs {
   defaultStyle: NoteStyle;
   /** 内容字号（px，作用于分析结果 / 可视化块 / 笔记正文 / Chat 回答） */
   contentScale: number;
-  /** 笔记保存后是否自动同步到默认知识库（PRD F-07；目标 = 当前激活的知识库连接） */
+  /** 笔记保存后是否自动同步到默认知识库（默认关闭；目标 = 当前激活的知识库连接） */
   autoSyncNotion: boolean;
   /** AI Chat 完整回答后是否自动记录到课程笔记（讨论稿 §5.6，默认开） */
   chatAutoRecord: boolean;
@@ -35,7 +35,7 @@ export const DEFAULT_PREFS: UiPrefs = {
   includeDanmaku: false,
   defaultStyle: 'standard',
   contentScale: 13,
-  autoSyncNotion: true,
+  autoSyncNotion: false,
   chatAutoRecord: true,
   privacySendSubtitles: true,
   privacySendNoteExcerpt: true,

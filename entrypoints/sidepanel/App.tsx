@@ -22,7 +22,6 @@ import {
   CheckIcon,
   CloudUploadIcon,
   FileTextIcon,
-  GraduationCapIcon,
   LightbulbIcon,
   ListTreeIcon,
   NotebookPenIcon,
@@ -38,12 +37,10 @@ import {
 } from '../../components/icons';
 import { formatTimestamp } from '../../lib/types';
 import {
-  deleteSummaryCache,
   getCachedSummaryByStyle,
   getPrefs,
-  listCourseLibrary,
+  getVideo,
   setPrefs,
-  type LibraryCourse,
   type NotionMappingRow,
   type SubtitleSource,
 } from '../../lib/storage';
@@ -56,6 +53,7 @@ import {
   noteForPart,
   noteForStyle,
   noteStore,
+  prepareManualSync,
   purgeTrashEntry,
   resolveNoteAccess,
   restoreTrashEntry,
@@ -75,6 +73,7 @@ import {
   type ChatStatePayload,
   type VideoContextInfo,
 } from '../../lib/messages';
+import type { TargetSyncRow } from '../../lib/connectors';
 import type { Completeness } from '../../lib/chat';
 import type { ReasoningEffort } from '../../lib/llm';
 import { hasQaSection, mergeCourseIntoNote } from '../../lib/chat';
@@ -137,9 +136,22 @@ interface ProgressState {
   pct: number;
 }
 
-/** 同步徽章文案与色调 */
+/** 落盘徽章（本地文件是否为主角），与「已同步」互相独立 */
+function persistBadge(
+  access: NoteAccess | null,
+  saving: boolean,
+  hasUnsavedDraft: boolean,
+): { text: string; tone: BadgeTone } {
+  if (access?.mode === 'dexie-preview') return { text: '仅预览（未落盘）', tone: 'neutral' };
+  if (access && !access.canWrite) return { text: '未落盘', tone: 'warning' };
+  if (saving) return { text: '落盘中…', tone: 'brand' };
+  if (hasUnsavedDraft) return { text: '未落盘', tone: 'warning' };
+  return { text: '已落盘', tone: 'success' };
+}
+
+/** 外部同步徽章文案与色调（dirty 只表示尚未推送到知识库） */
 function syncBadge(
-  mapping: NotionMappingRow | null,
+  mapping: TargetSyncRow | null,
   note: NoteRecord | undefined,
 ): { text: string; tone: BadgeTone } {
   const status = mapping?.syncStatus ?? (note?.dirty ? 'pending' : 'synced');
@@ -258,7 +270,7 @@ export default function App() {
   const [savedDraft, setSavedDraft] = useState('');
   const [preview, setPreview] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [syncInfo, setSyncInfo] = useState<NotionMappingRow | null>(null);
+  const [syncInfo, setSyncInfo] = useState<TargetSyncRow | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
   /** 笔记区内联提示（身份守卫拦截 / CAS 冲突刷新 / 写盘失败） */
   const [noteNotice, setNoteNotice] = useState('');
@@ -285,18 +297,10 @@ export default function App() {
     [],
   );
 
-  // ---- 笔记风格 / 内容字号 / 课程库（跨域只读） ----
+  // ---- 笔记风格 / 内容字号 ----
   const [style, setStyle] = useState<NoteStyle>('standard');
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort | ''>('');
   const [contentScale, setContentScale] = useState(13);
-  const [library, setLibrary] = useState<LibraryCourse[] | null>(null);
-  const [viewing, setViewing] = useState<{
-    course: LibraryCourse;
-    result: AnalysisResult | null;
-    style: NoteStyle;
-    notes: NoteRecord[];
-  } | null>(null);
-  const [libraryNoteKey, setLibraryNoteKey] = useState<string | null>(null);
   const [allNotes, setAllNotes] = useState<NoteRecord[] | null>(null);
   /** 笔记页顶部搜索框：标题搜索（大小写不敏感、trim） */
   const [noteQuery, setNoteQuery] = useState('');
@@ -363,10 +367,6 @@ export default function App() {
   /** 访问模式跟随 resolveNoteAccess；未探测完前沿用旧行为按可读可写处理 */
   const canReadNotes = noteAccess?.canReadContent ?? true;
   const canWriteNotes = noteAccess?.canWrite ?? true;
-  /** 外部同步仍按 Dexie 行号工作；文件化笔记没有行号 */
-  const activeNoteRowId = activeNote?.id;
-  const activeNoteRowIdRef = useRef(activeNoteRowId);
-  activeNoteRowIdRef.current = activeNoteRowId;
 
   const refreshContext = useCallback(async () => {
     try {
@@ -671,23 +671,22 @@ export default function App() {
     patchAt(currentKey, (v) => ({ ...v, status: 'ready', progress: EMPTY_VIEW.progress }));
   };
 
-  /** 非视频页的跳转：新标签打开 B站并按 ?t= 定位 */
-  const openVideoAt = (course: LibraryCourse, cid: number, seconds: number) => {
-    const idx = course.parts.findIndex((x) => x.cid === cid);
-    const p = idx >= 0 ? idx + 1 : 1;
-    const t = Math.floor(seconds);
-    const url = `https://www.bilibili.com/video/${course.bvid}?${p > 1 ? `p=${p}&` : ''}t=${t}`;
-    void browser.tabs.create({ url });
+  /** 非视频页的笔记跳转：新标签打开 B站并按分P与 ?t= 定位 */
+  const openAt = (bvid: string, cid: number, seconds: number) => {
+    void (async () => {
+      const video = await getVideo(bvid).catch(() => undefined);
+      const idx = video?.parts.findIndex((part) => part.cid === cid) ?? -1;
+      const p = idx >= 0 ? idx + 1 : 1;
+      const t = Math.floor(seconds);
+      const url = `https://www.bilibili.com/video/${bvid}?${p > 1 ? `p=${p}&` : ''}t=${t}`;
+      void browser.tabs.create({ url });
+    })();
   };
 
   const seek = (seconds: number) => {
     const c = ctxRef.current;
     if (c) {
       void browser.runtime.sendMessage({ type: 'seek', seconds, p: c.p }).catch(() => {});
-      return;
-    }
-    if (viewing) {
-      openVideoAt(viewing.course, viewing.course.latestCid, seconds);
       return;
     }
     // 无视频的笔记详情：新标签打开该笔记对应的视频与分P位置
@@ -698,11 +697,14 @@ export default function App() {
 
   // ---- 笔记逻辑 ----
 
-  const refreshSyncInfo = useCallback(async (noteId: number) => {
+  const refreshSyncInfo = useCallback(async (noteKey: string) => {
     try {
-      const resp = await browser.runtime.sendMessage({ type: 'connectorSyncStatus', noteId });
-      if (activeNoteRowIdRef.current === noteId) {
-        setSyncInfo((resp?.data ?? null) as NotionMappingRow | null);
+      const resp = await browser.runtime.sendMessage({
+        type: 'connectorSyncStatus',
+        noteKey,
+      });
+      if (activeNoteKeyRef.current === noteKey) {
+        setSyncInfo((resp?.data ?? null) as TargetSyncRow | null);
       }
     } catch {
       /* background 未就绪 */
@@ -754,28 +756,29 @@ export default function App() {
 
   // 同步状态轮询（编辑器打开期间 2s 一次，本地消息开销极低）
   useEffect(() => {
-    if (!activeNoteRowId) return;
-    void refreshSyncInfo(activeNoteRowId);
-    const timer = setInterval(() => void refreshSyncInfo(activeNoteRowId), 2000);
+    if (!activeNoteKey) return;
+    void refreshSyncInfo(activeNoteKey);
+    const timer = setInterval(() => void refreshSyncInfo(activeNoteKey), 2000);
     return () => clearInterval(timer);
-  }, [activeNoteRowId, refreshSyncInfo]);
+  }, [activeNoteKey, refreshSyncInfo]);
 
   /**
-   * 立即落盘未保存的草稿（切换笔记 / 卸载前调用）。
+   * 立即落盘未保存的草稿（切换笔记 / 手动同步 / 卸载前调用）。
    * CAS 同时校验 rev + contentHash：文件被外部改过时刷新编辑器，绝不静默覆盖；
    * 写盘失败（权限/磁盘）明确提示，不把改动留在缓存里。
+   * 返回 true = 草稿已在文件中（含「本来就没有未保存修改」）；false = 未落盘。
    */
-  const flushDraft = useCallback(async () => {
+  const flushDraft = useCallback(async (): Promise<boolean> => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     const key = activeNoteKeyRef.current;
     const content = draftRef.current;
-    if (!key || content === savedDraftRef.current) return;
-    if (noteAccessRef.current && !noteAccessRef.current.canWrite) return;
-    // 冲突未决时不自动重试：等用户选择重新加载或覆盖
-    if (noteConflictRef.current) return;
+    if (!key || content === savedDraftRef.current) return true;
+    if (noteAccessRef.current && !noteAccessRef.current.canWrite) return false;
+    // 冲突未决时不自动重试：等用户选择重新加载或覆盖（本次未落盘）
+    if (noteConflictRef.current) return false;
     setSaving(true);
     try {
       const rev = noteRevRef.current;
@@ -792,12 +795,15 @@ export default function App() {
       noteHashRef.current = saved.contentHash;
       setSavedDraft(content);
       setIndexStale(false);
-      if (saved.id !== undefined) {
-        void browser.runtime
-          .sendMessage({ type: 'noteSaved', noteId: saved.id })
-          .catch(() => {});
-        void refreshSyncInfo(saved.id);
-      }
+      void browser.runtime
+        .sendMessage({
+          type: 'noteSaved',
+          noteKey: saved.noteKey,
+          ...(saved.id !== undefined ? { noteId: saved.id } : {}),
+        })
+        .catch(() => {});
+      void refreshSyncInfo(saved.noteKey);
+      return true;
     } catch (e) {
       if (e instanceof NoteFileConflictError) {
         // 文件赢：保留用户草稿，等用户在冲突面板选择「重新加载 / 用我的版本覆盖」
@@ -811,12 +817,13 @@ export default function App() {
         setDraft(latest.contentMd);
         setSavedDraft(latest.contentMd);
         setNoteNotice('检测到新问答记录，笔记已刷新');
-        if (latest.id !== undefined) void refreshSyncInfo(latest.id);
+        void refreshSyncInfo(latest.noteKey);
       } else {
         const message = e instanceof Error ? e.message : String(e);
         setNoteNotice(`保存笔记失败：${message}`);
         setSaveToast({ text: `保存笔记失败：${message}`, tone: 'error' });
       }
+      return false;
     } finally {
       setSaving(false);
     }
@@ -888,7 +895,14 @@ export default function App() {
       setIndexStale(false);
       setNoteNotice('已用你的版本覆盖；被替换的文件已存入 .history/');
       if (ctxRef.current) void loadNotes(ctxRef.current.bvid);
-      if (saved.id !== undefined) void refreshSyncInfo(saved.id);
+      void browser.runtime
+        .sendMessage({
+          type: 'noteSaved',
+          noteKey: saved.noteKey,
+          ...(saved.id !== undefined ? { noteId: saved.id } : {}),
+        })
+        .catch(() => {});
+      void refreshSyncInfo(saved.noteKey);
     } catch (e) {
       setNoteNotice(`覆盖保存失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -905,15 +919,12 @@ export default function App() {
     void ensureTrashCleanup().catch(() => {});
   }, [activeTab]);
 
-  // 无视频上下文：进入课程库（只读）；笔记 Tab 拉全量笔记
+  // 无视频上下文：笔记 Tab 拉全量笔记
   useEffect(() => {
     if (ctx) {
-      setLibrary(null);
-      setViewing(null);
       setAllNotes(null);
       return;
     }
-    void listCourseLibrary().then(setLibrary);
     if (activeTab === 'notes') void loadAllNotes();
   }, [ctx?.bvid, ctx?.cid, activeTab, loadAllNotes]);
   const [chatState, setChatState] = useState<ChatStatePayload | null>(null);
@@ -965,7 +976,12 @@ export default function App() {
   // Chat 写笔记广播：笔记未在编辑时跟随刷新；正在编辑则草稿优先（§9.13 并发两份都保留）
   useEffect(() => {
     const listener = (msg: unknown) => {
-      const m = msg as { type?: string; noteId?: number; message?: string };
+      const m = msg as {
+        type?: string;
+        noteId?: number;
+        noteKey?: string;
+        message?: string;
+      };
       if (m?.type === 'notePendingDiscarded') {
         // pending 队列里对应的聊天轮次已删除：明确告知，不静默丢弃
         setSaveToast({
@@ -979,7 +995,8 @@ export default function App() {
       if (m?.type !== 'noteChanged') return;
       const c = ctxRef.current;
       if (c) void loadNotes(c.bvid);
-      if (typeof m.noteId === 'number') void refreshSyncInfo(m.noteId);
+      // 文件化笔记按 noteKey 刷新同步状态；旧数字行号（迁移前）不再承担同步身份
+      if (typeof m.noteKey === 'string') void refreshSyncInfo(m.noteKey);
       if (draftRef.current !== savedDraftRef.current) return; // 用户有未落盘修改：草稿优先
       const key = activeNoteKeyRef.current;
       if (!key) return;
@@ -1026,7 +1043,7 @@ export default function App() {
       setNoteConflict(null);
       // 文件 rev/hash 与索引不一致（外部改过）：提示可重新加载，由用户决定何时接受
       setIndexStale(note.indexStale === true);
-      if (note.id !== undefined) void refreshSyncInfo(note.id);
+      void refreshSyncInfo(note.noteKey);
     },
     [flushDraft, loadNotes, loadAllNotes, refreshSyncInfo],
   );
@@ -1235,9 +1252,15 @@ export default function App() {
     setSyncInfo(null);
     setNoteConflict(null);
     setIndexStale(false);
-    if (noteRowId !== undefined) {
-      void browser.runtime.sendMessage({ type: 'noteSaved', noteId: noteRowId }).catch(() => {});
-      void refreshSyncInfo(noteRowId);
+    if (noteKey !== undefined) {
+      void browser.runtime
+        .sendMessage({
+          type: 'noteSaved',
+          noteKey,
+          ...(noteRowId !== undefined ? { noteId: noteRowId } : {}),
+        })
+        .catch(() => {});
+      void refreshSyncInfo(noteKey);
     }
     setSaveToast({
       text: mergedIntoExisting
@@ -1251,7 +1274,7 @@ export default function App() {
     saveToastTimer.current = setTimeout(() => setSaveToast(null), 3500);
   };
 
-  // ---- 风格 / 字号 / 课程库操作 ----
+  // ---- 风格 / 字号操作 ----
 
   const switchStyle = (next: NoteStyle) => {
     setStyle(next);
@@ -1287,43 +1310,6 @@ export default function App() {
       setNoteConflict(null);
       setIndexStale(false);
     })();
-  };
-
-  const refreshLibrary = async () => {
-    setLibrary(await listCourseLibrary());
-  };
-
-  const openCourse = async (course: LibraryCourse) => {
-    setLibraryNoteKey(null);
-    const row = await getCachedSummaryByStyle(
-      course.bvid,
-      course.latestCid,
-      course.latestStyle,
-    );
-    setViewing({
-      course,
-      result: row?.result ?? null,
-      style: course.latestStyle,
-      notes: await noteStore.list({ bvid: course.bvid }),
-    });
-  };
-
-  const switchViewingStyle = async (course: LibraryCourse, next: NoteStyle) => {
-    const row = await getCachedSummaryByStyle(course.bvid, course.latestCid, next);
-    setViewing((v) => (v ? { ...v, style: next, result: row?.result ?? null } : v));
-  };
-
-  /** 非视频页里按笔记/课程定位播放位置 */
-  const openAt = (bvid: string, cid: number, seconds: number) => {
-    const course =
-      library?.find((c) => c.bvid === bvid) ?? (viewing?.course.bvid === bvid ? viewing.course : null);
-    if (course) {
-      openVideoAt(course, cid, seconds);
-      return;
-    }
-    void browser.tabs.create({
-      url: `https://www.bilibili.com/video/${bvid}?t=${Math.floor(seconds)}`,
-    });
   };
 
   const [scaleOpen, setScaleOpen] = useState(false);
@@ -1462,28 +1448,45 @@ export default function App() {
     }
   };
 
+  const localBadge = persistBadge(noteAccess, saving, draft !== savedDraft);
+  const remoteBadge = syncBadge(syncInfo, activeNote);
+
   const syncNow = async (force: boolean) => {
-    const id = activeNoteRowIdRef.current;
-    if (!id) {
-      setNoteNotice('文件化笔记的外部同步尚未接入（本地文件已保存）。');
-      return;
-    }
+    const key = activeNoteKeyRef.current;
+    const fallback: TargetSyncRow = {
+      ...(key ? { noteKey: key } : {}),
+      connectorId: '',
+      lastSyncedAt: 0,
+      notionLastEditedTime: '',
+      syncStatus: 'error',
+    };
     setSyncBusy(true);
     try {
-      await flushDraft();
+      // 先落盘并确认无冲突：失败一律中止 push，绝不把旧正文推给外部知识库
+      const prepared = await prepareManualSync({
+        noteKey: key,
+        canWrite: noteAccessRef.current?.canWrite ?? true,
+        flushDraft,
+      });
+      if (!prepared.ok) {
+        setNoteNotice(prepared.reason);
+        showToast(prepared.reason, 'error');
+        setSyncInfo((prev) => ({ ...(prev ?? fallback), syncStatus: 'error', error: prepared.reason }));
+        return;
+      }
       const resp = await browser.runtime.sendMessage({
         type: 'notionSyncNote',
-        noteId: id,
+        noteKey: prepared.noteKey,
         force,
       });
       if (!resp?.ok) throw new Error(resp?.error ?? '同步失败');
-      setSyncInfo(resp.data as NotionMappingRow);
+      const row = resp.data as TargetSyncRow;
+      setSyncInfo(row);
+      if (row.skipped) showToast('内容未变化，已是最新同步');
     } catch (e) {
-      setSyncInfo((prev) => ({
-        ...(prev ?? { noteId: id, lastSyncedAt: 0, notionLastEditedTime: '' }),
-        syncStatus: 'error',
-        error: (e as Error).message,
-      }));
+      const message = e instanceof Error ? e.message : String(e);
+      setSyncInfo((prev) => ({ ...(prev ?? fallback), syncStatus: 'error', error: message }));
+      setNoteNotice(`同步到知识库失败：${message}`);
     } finally {
       setSyncBusy(false);
     }
@@ -1536,173 +1539,27 @@ export default function App() {
           <p className="text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
         )}
 
+
         {status === 'no-video' && (
-          <div className="space-y-3">
-            <p className="text-xs text-ink-2 dark:text-ink-2-dark">
-              当前不在 B站视频页。以下是已解析的课程，可只读查看；要解析新视频请打开 bilibili.com 播放页。
-            </p>
-            {library === null ? (
-              <p className="text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
-            ) : library.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 py-12 text-center">
-                <GraduationCapIcon
-                  size={40}
-                  strokeWidth={1.5}
-                  className="text-ink-3 dark:text-ink-3-dark"
-                />
-                <p className="text-[15px] font-medium">课程库还是空的。</p>
-                <p className="text-xs text-ink-2 dark:text-ink-2-dark">
-                  打开 bilibili.com 的任意视频播放页并完成一次分析，这里就会出现。
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {library.map((c) => (
-                  <button
-                    key={c.bvid}
-                    type="button"
-                    onClick={() => void openCourse(c)}
-                    className={`flex w-full items-center gap-3 rounded-[12px] border bg-card dark:bg-card-dark p-2.5 text-left transition-colors hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer ${
-                      viewing?.course.bvid === c.bvid
-                        ? 'border-brand-500'
-                        : 'border-line dark:border-line-dark'
-                    }`}
-                  >
-                    {c.cover ? (
-                      <img
-                        src={c.cover}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                        className="h-[48px] w-[76px] shrink-0 rounded-lg object-cover"
-                      />
-                    ) : (
-                      <span className="flex h-[48px] w-[76px] shrink-0 items-center justify-center rounded-lg gradient-brand">
-                        <ClapperboardIcon size={18} className="text-white" />
-                      </span>
-                    )}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-medium">{c.title}</span>
-                      <span className="mt-0.5 block truncate text-xs text-ink-3 dark:text-ink-3-dark">
-                        {c.owner || '未知UP'} ·{' '}
-                        {c.styles.length > 0
-                          ? c.styles.map((st) => noteStyleLabel(st)).join(' / ')
-                          : '无分析'}
-                        {c.hasNotes ? ' · 有笔记' : ''}
-                      </span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {viewing && (
-              <Card>
-                <div className="flex items-center justify-between gap-2">
-                  <p className="min-w-0 flex-1 truncate text-[13px] font-medium">
-                    {viewing.course.title}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (
-                        !confirm(
-                          `确定删除《${viewing.course.title}》的全部分析缓存？笔记会保留。`,
-                        )
-                      )
-                        return;
-                      void deleteSummaryCache(viewing.course.bvid).then(async () => {
-                        setViewing(null);
-                        await refreshLibrary();
-                        showToast('已删除该课程的分析缓存');
-                      });
-                    }}
-                    className="shrink-0 text-xs text-ink-3 dark:text-ink-3-dark hover:text-red-500 transition-colors cursor-pointer"
-                    title="删除该课程的全部分析结果缓存（笔记保留）"
-                  >
-                    删除分析缓存
-                  </button>
-                </div>
-
-                {viewing.course.styles.length > 1 && (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {viewing.course.styles.map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() => void switchViewingStyle(viewing.course, st)}
-                        className={`rounded-full px-2 py-0.5 text-xs transition-colors cursor-pointer ${
-                          st === viewing.style
-                            ? 'bg-brand-soft dark:bg-brand-soft-dark text-brand-500 dark:text-brand-300'
-                            : 'bg-surface-2 dark:bg-surface-2-dark text-ink-2 dark:text-ink-2-dark'
-                        }`}
-                      >
-                        {noteStyleLabel(st)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <div className="mt-3 max-h-[420px] overflow-y-auto rounded-[10px] border border-line dark:border-line-dark p-3">
-                  {viewing.result ? (
-                    <MarkdownPreview
-                      markdown={
-                        analysisToMarkdown(viewing.result) +
-                        blocksToMarkdown(viewing.result.sections.flatMap((sec) => sec.blocks ?? []))
-                      }
-                      onSeek={seek}
-                    />
-                  ) : (
-                    <p className="text-xs text-ink-2 dark:text-ink-2-dark">该课程暂无分析结果。</p>
-                  )}
-                </div>
-
-                {viewing.notes.length > 0 && (
-                  <div className="mt-3 space-y-1">
-                    <p className="text-xs font-medium text-ink-2 dark:text-ink-2-dark">笔记</p>
-                    {viewing.notes.map((n) => (
-                      <div key={n.noteKey}>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLibraryNoteKey(
-                              libraryNoteKey === n.noteKey ? null : n.noteKey,
-                            )
-                          }
-                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
-                        >
-                          <span className="min-w-0 flex-1 truncate">{n.title}</span>
-                          <span className="shrink-0 text-ink-3 dark:text-ink-3-dark tnum">
-                            {new Date(n.updatedAt).toLocaleDateString('zh-CN')}
-                          </span>
-                        </button>
-                        {libraryNoteKey === n.noteKey &&
-                          (noteAccess?.canReadContent ?? true) && (
-                          <div className="border-t border-line dark:border-line-dark px-2 py-2">
-                            <div className="max-h-72 overflow-y-auto">
-                              <MarkdownPreview
-                                markdown={
-                                  n.blocks?.length
-                                    ? stripBlocksFromContent(n.contentMd, n.blocks)
-                                    : n.contentMd
-                                }
-                                onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
-                              />
-                            </div>
-                            {n.blocks && n.blocks.length > 0 && (
-                              <VisualBlocks
-                                blocks={n.blocks}
-                                onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
-                              />
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </Card>
-            )}
-          </div>
+          <Card>
+            <div className="flex flex-col items-center gap-2 py-10 text-center">
+              <ClapperboardIcon
+                size={40}
+                strokeWidth={1.5}
+                className="text-ink-3 dark:text-ink-3-dark"
+              />
+              <p className="text-[15px] font-medium">打开 B站视频页后在这里查看课程</p>
+              <p className="text-xs text-ink-2 dark:text-ink-2-dark">
+                在 bilibili.com 的播放页打开本面板，即可分析当前视频、切换风格并存为笔记。
+              </p>
+              <p className="text-xs text-ink-2 dark:text-ink-2-dark">
+                已保存的历史笔记请到「笔记」页查看。
+              </p>
+              <Button variant="ghost" size="sm" onClick={() => switchTab('notes')}>
+                去笔记页
+              </Button>
+            </div>
+          </Card>
         )}
 
         {ctx && status !== 'no-video' && status !== 'loading' && (
@@ -2146,9 +2003,8 @@ export default function App() {
                 >
                   {activeNote.title}
                 </p>
-                <Badge tone={syncBadge(syncInfo, activeNote).tone}>
-                  {syncBadge(syncInfo, activeNote).text}
-                </Badge>
+                <Badge tone={localBadge.tone}>{localBadge.text}</Badge>
+                <Badge tone={remoteBadge.tone}>{remoteBadge.text}</Badge>
               </div>
 
               {noteNotice && (
@@ -2219,7 +2075,7 @@ export default function App() {
                 ) : (
                   <Badge tone="neutral">只读</Badge>
                 )}
-                {activeNote.id !== undefined && (
+                {canWriteNotes && (
                   <Button
                     variant="ghost"
                     size="sm"
@@ -2230,7 +2086,7 @@ export default function App() {
                     {syncBusy ? '同步中…' : '同步到知识库'}
                   </Button>
                 )}
-                {activeNote.id !== undefined && syncInfo?.syncStatus === 'conflict' && (
+                {canWriteNotes && syncInfo?.syncStatus === 'conflict' && (
                   <Button
                     variant="dangerGhost"
                     size="sm"
