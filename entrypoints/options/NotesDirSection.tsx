@@ -5,7 +5,7 @@
  * 已绑定且已授权时「更换目录」= 复制当前 BiliNote/ 树到新目录 → 逐文件校验 →
  * 校验全部通过才切换；旧目录原样保留，失败保留旧绑定并列出失败项供重试。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
 import { Badge, Button, Card, ProgressBar, SectionTitle } from '../../components/ui';
 import { NotebookPenIcon } from '../../components/icons';
@@ -114,6 +114,9 @@ export default function NotesDirSection() {
   const [report, setReport] = useState<ChangeBindingReport | null>(null);
   /** 上次选择、尚未完成切换的新目录名（可重试） */
   const [candidateName, setCandidateName] = useState<string | null>(null);
+  /** 进度消息是广播：切换结束后迟到的消息不再把进度条重新显示出来 */
+  const busyRef = useRef(false);
+  busyRef.current = busy;
 
   const refresh = useCallback(async () => {
     setStatus(await loadBindingStatus());
@@ -132,7 +135,7 @@ export default function NotesDirSection() {
   // offscreen 复制进度：只更新数字，不参与切换判定
   useEffect(() => {
     const listener = (msg: unknown) => {
-      if (isBindingCopyProgressMessage(msg)) setProgress(msg.progress);
+      if (busyRef.current && isBindingCopyProgressMessage(msg)) setProgress(msg.progress);
     };
     browser.runtime.onMessage.addListener(listener);
     return () => browser.runtime.onMessage.removeListener(listener);
