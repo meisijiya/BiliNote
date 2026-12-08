@@ -60,7 +60,7 @@ export default function ChatView(props: {
   chatState: ChatStatePayload | null;
   reloadChatState: () => Promise<void>;
   /** 提问前先把笔记编辑器里未落盘的草稿保存（§5.6：避免旧草稿覆盖后台追加） */
-  flushDraft: () => Promise<void>;
+  flushDraft: () => Promise<boolean>;
   onSeek: (seconds: number) => void;
   onOpenNotes: (ref?: number | string) => void;
   /** 当前选中的笔记风格：优先作为回答上下文 */
