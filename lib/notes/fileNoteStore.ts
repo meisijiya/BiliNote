@@ -16,8 +16,10 @@ import {
   readNoteMeta,
   type NoteFrontmatterMeta,
 } from './frontmatter';
+import { buildNoteIndexRow } from './noteIndexRow';
 import { makeNoteKey } from './noteKey';
 import { buildNoteFilePaths } from './safeSegment';
+import { moveNoteToTrash } from './trash';
 import {
   DEFAULT_NOTE_STYLE,
   type CreateNoteInput,
@@ -46,34 +48,6 @@ export interface FileNoteStoreDeps {
   /** Dexie metadata-only 索引（主键 noteKey） */
   index: EntityTable<NoteIndexRow, 'noteKey'>;
   now?: () => number;
-}
-
-function indexRowOf(
-  meta: NoteFrontmatterMeta,
-  path: string[],
-  hasBlocks: boolean,
-  indexedAt: number,
-): NoteIndexRow {
-  return {
-    noteKey: meta.noteKey,
-    bvid: meta.bvid,
-    cid: meta.cid,
-    style: meta.style,
-    title: meta.title,
-    ...(meta.partTitle !== undefined ? { partTitle: meta.partTitle } : {}),
-    ...(meta.owner !== undefined ? { owner: meta.owner } : {}),
-    ...(meta.cover !== undefined ? { cover: meta.cover } : {}),
-    ...(meta.duration !== undefined ? { duration: meta.duration } : {}),
-    template: meta.template,
-    source: meta.source,
-    createdAt: meta.createdAt,
-    updatedAt: meta.updatedAt,
-    rev: meta.rev,
-    contentHash: meta.contentHash,
-    path,
-    hasBlocks,
-    indexedAt,
-  };
 }
 
 function toRecord(
@@ -261,7 +235,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
       }
 
       await index.put(
-        indexRowOf(saved.meta, paths.path, (input.blocks?.length ?? 0) > 0, now()),
+        buildNoteIndexRow(saved.meta, paths.path, (input.blocks?.length ?? 0) > 0, now()),
       );
       return toRecord(
         saved.meta,
@@ -313,7 +287,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
 
       if (nextKey !== row.noteKey) await index.delete(row.noteKey);
       const hasBlocks = patch.blocks !== undefined ? patch.blocks.length > 0 : row.hasBlocks;
-      const newRow = indexRowOf(saved.meta, row.path, hasBlocks, now());
+      const newRow = buildNoteIndexRow(saved.meta, row.path, hasBlocks, now());
       await index.put(newRow);
       return loadRecord(newRow);
     },
@@ -322,13 +296,8 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
       if (typeof ref === 'number') throw new Error('文件化笔记只接受 noteKey');
       const row = await index.get(ref);
       if (!row) return;
-      await files.remove(row.path);
-      try {
-        await files.remove(blocksSidecarPath(row.path));
-      } catch (error) {
-        if (!isNotFound(error)) throw error;
-      }
-      await index.delete(row.noteKey);
+      // 整组（正文 + sidecar + 历史）移入回收站；移动失败时索引保持不动
+      await moveNoteToTrash({ files, index, now }, { noteKey: row.noteKey, path: row.path });
     },
   };
 }

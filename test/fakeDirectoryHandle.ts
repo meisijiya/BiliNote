@@ -26,6 +26,8 @@ export interface FakeFileHandle {
   createWritableError?: Error;
   /** createWritable 被调用次数 */
   writableCount: number;
+  /** 可选的 FSA move 模拟（测试删除优先移动路径时挂载） */
+  move?(destination: unknown, name?: string): Promise<void>;
   getFile(): Promise<{ text(): Promise<string>; size: number }>;
   createWritable(): Promise<FakeWritable>;
   isSameEntry(other: unknown): Promise<boolean>;
@@ -42,6 +44,8 @@ export interface FakeDirectoryHandle {
   readonly files: Map<string, FakeFileHandle>;
   permission: PermissionState;
   requestResult: PermissionState;
+  /** removeEntry 抛错（可在测试中动态设置） */
+  removeError?: Error;
   getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<FakeDirectoryHandle>;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<FakeFileHandle>;
   removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>;
@@ -134,6 +138,7 @@ export function fakeDirectoryHandle(
     files,
     permission: options.permission ?? 'granted',
     requestResult: options.requestResult ?? 'granted',
+    ...(options.removeError ? { removeError: options.removeError } : {}),
     async queryPermission() {
       if (options.queryError) throw options.queryError;
       return handle.permission;
@@ -167,7 +172,7 @@ export function fakeDirectoryHandle(
       throw new DOMException(`${name} not found`, 'NotFoundError');
     },
     async removeEntry(name, opts) {
-      if (options.removeError) throw options.removeError;
+      if (handle.removeError) throw handle.removeError;
       if (files.delete(name)) return;
       const child = children.get(name);
       if (!child) throw new DOMException(`${name} not found`, 'NotFoundError');

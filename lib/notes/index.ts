@@ -7,5 +7,15 @@ export * from './contentHash';
 export * from './blocksSidecar';
 export * from './fileNoteStore';
 export * from './noteListView';
-export { noteStore, resolveNoteAccess, getActiveNoteStore } from './activeStore';
+export * from './trash';
+export { buildNoteIndexRow } from './noteIndexRow';
+export {
+  noteStore,
+  resolveNoteAccess,
+  getActiveNoteStore,
+  listTrashEntries,
+  restoreTrashEntry,
+  purgeTrashEntry,
+  ensureTrashCleanup,
+} from './activeStore';
 export type { NoteAccess, NoteStoreMode } from './activeStore';
