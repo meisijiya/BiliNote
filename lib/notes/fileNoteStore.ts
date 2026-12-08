@@ -3,8 +3,9 @@
  * Dexie `noteIndex` 只做 metadata-only 索引（列表、按 bvid 查找、已落盘状态）。
  *
  * 所有写入都经 FileService 的复合队列 op `saveNoteFile`：
- * 读当前文件 → 校验 `rev + contentHash` → 合并 frontmatter → 写 sidecar → 写主文件；
- * 冲突时携带磁盘上的最新笔记（NoteFileConflictError），绝不静默覆盖。
+ * 读当前文件 → 校验 `rev + contentHash` → 旧版本进 `.history/` → 合并 frontmatter
+ * → 写 sidecar → 写主文件；冲突时携带磁盘上的最新笔记（NoteFileConflictError），
+ * 绝不静默覆盖，覆盖（force）时旧文件先进历史。
  */
 import type { EntityTable } from 'dexie';
 import type { NoteIndexRow } from '../storage/db';
@@ -104,6 +105,13 @@ function isNotFound(error: unknown): boolean {
   return error instanceof FileServiceError && error.code === 'not-found';
 }
 
+/** 读到的笔记文件 + 对照索引所需的元数据 */
+interface LoadedNoteFile {
+  record: NoteRecord;
+  meta: NoteFrontmatterMeta;
+  hasBlocks: boolean;
+}
+
 export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
   const { files, index } = deps;
   const now = deps.now ?? Date.now;
@@ -123,7 +131,11 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
     return blocks.length > 0 ? blocks : undefined;
   }
 
-  async function loadRecord(row: NoteIndexRow): Promise<NoteRecord> {
+  /**
+   * 读取文件并对照索引：`indexStale` = 索引里的 rev/contentHash 与文件实际不一致
+   * （外部编辑器或其他写入改过文件）。打开笔记时 UI 据此提示可重新加载。
+   */
+  async function loadNote(row: NoteIndexRow): Promise<LoadedNoteFile> {
     const text = await files.readText(row.path);
     const doc = parseNoteFile(text);
     const meta = doc ? readNoteMeta(doc) : undefined;
@@ -133,7 +145,16 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
         `笔记文件缺少 frontmatter（noteKey/bvid/cid）：${row.path.join('/')}`,
       );
     }
-    return toRecord(meta, doc.body, await readBlocks(row.path), row.path);
+    const blocks = await readBlocks(row.path);
+    const record = toRecord(meta, doc.body, blocks, row.path);
+    if (row.rev !== meta.rev || row.contentHash !== meta.contentHash) {
+      record.indexStale = true;
+    }
+    return { record, meta, hasBlocks: (blocks?.length ?? 0) > 0 };
+  }
+
+  async function loadRecord(row: NoteIndexRow): Promise<NoteRecord> {
+    return (await loadNote(row)).record;
   }
 
   async function latestRecord(
@@ -182,6 +203,32 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
         if (isNotFound(error)) return undefined;
         throw error;
       }
+    },
+
+    /**
+     * 以文件为准重新加载并同步索引：冲突时用户选择「重新加载文件」、
+     * 或打开时发现索引落后，都走这里。文件里 noteKey 变了（外部改键）时搬移索引行。
+     */
+    async reload(ref: NoteRef): Promise<NoteRecord | undefined> {
+      if (typeof ref === 'number') return undefined;
+      const row = await index.get(ref);
+      if (!row) return undefined;
+      let loaded: LoadedNoteFile;
+      try {
+        loaded = await loadNote(row);
+      } catch (error) {
+        if (isNotFound(error)) return undefined;
+        throw error;
+      }
+      if (loaded.record.indexStale || loaded.meta.noteKey !== row.noteKey) {
+        // 重新加载即接受文件为真相：索引跟着文件走
+        if (loaded.meta.noteKey !== row.noteKey) await index.delete(row.noteKey);
+        await index.put(
+          indexRowOf(loaded.meta, row.path, loaded.hasBlocks, now()),
+        );
+      }
+      delete loaded.record.indexStale;
+      return loaded.record;
     },
 
     async create(input: CreateNoteInput): Promise<NoteRecord> {

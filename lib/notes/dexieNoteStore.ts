@@ -114,6 +114,12 @@ export function createDexieNoteStore(deps: DexieNoteStoreDeps): NoteStore {
       return row ? toRecord(row) : undefined;
     },
 
+    /** Dexie 是唯一存储，读到的就是索引本身；等价于 get */
+    async reload(ref: NoteRef): Promise<NoteRecord | undefined> {
+      const row = await findRow(notes, ref);
+      return row ? toRecord(row) : undefined;
+    },
+
     async create(input): Promise<NoteRecord> {
       const timestamp = now();
       const style = input.style ?? DEFAULT_NOTE_STYLE;

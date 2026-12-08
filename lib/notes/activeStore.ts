@@ -111,6 +111,9 @@ export const noteStore: NoteStore = {
   async get(ref) {
     return (await getActiveNoteStore()).get(ref);
   },
+  async reload(ref) {
+    return (await getActiveNoteStore()).reload(ref);
+  },
   async create(input) {
     return (await getActiveNoteStore()).create(input);
   },
