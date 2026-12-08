@@ -1081,9 +1081,11 @@ export default function App() {
     const key = activeNoteKeyRef.current;
     if (!key) return;
     const content = draftRef.current;
-    const latest = noteConflict?.latest;
     setSaving(true);
     try {
+      // 外部重命名后索引路径可能过期：先按 frontmatter 对齐，覆盖写到真正的文件
+      await refreshExternalState();
+      const latest = noteConflict?.latest;
       const saved = await noteStore.save(
         key,
         { contentMd: content },
