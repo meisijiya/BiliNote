@@ -22,6 +22,7 @@ import {
   serializeBlocksSidecar,
 } from './blocksSidecar';
 import { computeContentHash } from './contentHash';
+import { TRASH_DIR } from './history';
 import {
   historyBlocksName,
   historyDirectoryPath,
@@ -50,9 +51,6 @@ export type FileServiceErrorCode =
   | 'already-exists'
   | 'io'
   | 'offscreen-unavailable';
-
-/** 回收站目录（笔记目录下），条目名 `<timestamp>-<noteKey>` */
-export const TRASH_DIR = '.trash';
 
 /** 解析回收站条目名；不是 `<数字时间戳>-<noteKey>` 形状时返回 undefined */
 export function parseTrashEntryName(

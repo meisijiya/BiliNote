@@ -224,7 +224,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
         // 重新加载即接受文件为真相：索引跟着文件走
         if (loaded.meta.noteKey !== row.noteKey) await index.delete(row.noteKey);
         await index.put(
-          indexRowOf(loaded.meta, row.path, loaded.hasBlocks, now()),
+          buildNoteIndexRow(loaded.meta, row.path, loaded.hasBlocks, now()),
         );
       }
       delete loaded.record.indexStale;

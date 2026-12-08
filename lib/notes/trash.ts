@@ -14,19 +14,16 @@ import type { NoteIndexRow } from '../storage/db';
 import { blocksSidecarPath } from './blocksSidecar';
 import {
   FileServiceError,
-  TRASH_DIR,
   type FileEntry,
   type FileService,
   type TrashCleanupResult,
 } from './fileService';
 import { parseNoteFile, readNoteMeta } from './frontmatter';
+import { HISTORY_DIR, TRASH_DIR, historyDirectoryPath } from './history';
 import { buildNoteIndexRow } from './noteIndexRow';
 
 /** 回收站保留期：30 天 */
 export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
-
-/** 笔记历史版本目录（笔记目录下），删除时随笔记一起进回收站 */
-export const HISTORY_DIR = '.history';
 
 export interface TrashDeps {
   files: FileService;
@@ -50,11 +47,6 @@ export interface TrashEntry {
 export interface TrashCleanupOutcome extends TrashCleanupResult {
   /** 权限/目录不可用等文件错误导致本次跳过（下次触发重试） */
   skipped: boolean;
-}
-
-/** 笔记历史目录路径：`.history/<noteKey>/` */
-export function noteHistoryPath(noteKey: string): string[] {
-  return [HISTORY_DIR, noteKey];
 }
 
 function mainFileOf(files: readonly FileEntry[]): FileEntry | undefined {
@@ -90,7 +82,7 @@ export async function moveNoteToTrash(
   const result = await deps.files.trashNote({
     path: note.path,
     blocksPath: blocksSidecarPath(note.path),
-    historyPath: noteHistoryPath(note.noteKey),
+    historyPath: historyDirectoryPath(note.noteKey),
     noteKey: note.noteKey,
     deletedAt,
   });
@@ -190,7 +182,7 @@ export async function restoreTrashNote(
       await deps.files.trashNote({
         path,
         blocksPath: blocksSidecarPath(path),
-        historyPath: noteHistoryPath(meta.noteKey),
+        historyPath: historyDirectoryPath(meta.noteKey),
         noteKey: meta.noteKey,
         deletedAt: (deps.now ?? Date.now)(),
       });
