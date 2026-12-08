@@ -5,6 +5,7 @@ import TimestampLink from '../../components/TimestampLink';
 import MarkdownPreview from '../../components/MarkdownPreview';
 import Tabs, { type TabItem } from '../../components/Tabs';
 import ChatView from './ChatView';
+import NoteMigrationPanel from '../../components/NoteMigrationPanel';
 import ProfileView from './ProfileView';
 import {
   Badge,
@@ -2370,6 +2371,16 @@ export default function App() {
                     ? '尚未绑定笔记目录：以下是 Dexie 存量预览（只读）。绑定目录后笔记会保存为 Markdown 文件。'
                     : '笔记目录当前不可用：只显示索引元数据，正文与写入均不可用。请到设置页重新授权。'}
                 </p>
+              )}
+
+              {noteAccess?.mode === 'file' && (
+                <NoteMigrationPanel
+                  variant="banner"
+                  onMigrated={() => {
+                    void loadAllNotes();
+                    if (ctx?.bvid) void loadNotes(ctx.bvid);
+                  }}
+                />
               )}
 
               <div className="space-y-2">
