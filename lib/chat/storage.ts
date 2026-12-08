@@ -44,7 +44,7 @@ export async function getOrCreateSession(bvid: string, cid: number): Promise<Cha
 
 export async function updateSession(
   id: string,
-  patch: Partial<Pick<ChatSession, 'targetNoteId' | 'targetNoteKey' | 'autoRecord'>>,
+  patch: Partial<Pick<ChatSession, 'targetNoteKey' | 'autoRecord'>>,
 ): Promise<void> {
   await db.chatSessions.update(id, { ...patch, updatedAt: Date.now() });
 }

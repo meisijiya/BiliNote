@@ -4,7 +4,7 @@
 
 BiliNote 是一个 local-first、BYOK 的 Chrome MV3 扩展（WXT + React + TypeScript）：把 B 站视频变成带时间锚点的课程大纲、分段总结、随看随问和 Markdown 笔记。
 
-- 没有托管后端。视频元信息、字幕缓存、笔记、问答记录存在浏览器：Dexie/IndexedDB 存业务数据，`chrome.storage` 存配置与偏好。
+- 没有托管后端。视频元信息、字幕/分析缓存、问答记录存在浏览器 Dexie/IndexedDB；笔记正文以 Markdown 文件保存在用户绑定的笔记目录（Dexie 只存可重建索引），`chrome.storage` 存配置与偏好。
 - 模型（OpenAI-compatible）、语音转写（STT）、知识库同步全部由用户配置，请求从 Service Worker 直连。
 - 字幕优先读 B 站已有字幕；无字幕时只有用户主动点击才走 STT（Beta，单文件 ≤ 25MB，不分段）。
 - 本地笔记是 source of truth，外部知识库（Notion / ima / 语雀 / MCP / Obsidian Local REST API / 本地 Bridge）是派生产物。
@@ -20,6 +20,8 @@ flowchart LR
     Options["options<br/>模型 · 连接器 · 隐私"] <--> BG
     Panel <--> Dexie[("Dexie / IndexedDB")]
     BG <--> Dexie
+    Panel <--> Files[("笔记目录 / FSA")]
+    BG <--> Files
     BG <--> ChromeStore[("chrome.storage")]
     BG <--> Bili["Bilibili API<br/>view · WBI · 字幕 · playurl"]
     BG <--> LLM["LLM<br/>SSE"]
@@ -59,7 +61,7 @@ flowchart LR
 | `lib/llm/` | OpenAI-compatible 客户端：models、`chatStream`（SSE）、`chatOnce`、`LLMError` |
 | `lib/transcribe/` | STT 客户端与 `SttError`、25MB 限制 |
 | `lib/chat/` | 上下文装配、prompt、会话存储、websearch 工具循环、笔记追加 |
-| `lib/storage/` | `db.ts`（Dexie schema、缓存、CAS 笔记、同步映射）+ `settings.ts`（chrome.storage 配置） |
+| `lib/storage/` | `db.ts`（Dexie schema、缓存与 metadata-only 笔记索引、同步映射）+ `settings.ts`（chrome.storage 配置） |
 | `lib/connectors/` | 连接器注册表/迁移、`KnowledgeConnector` 契约、各 kind 实现、SSRF/host 校验 |
 | `lib/notion/` | Notion 专用客户端与 Markdown 转换（连接器里的特例路径） |
 | `lib/stats/` | 本地学习统计聚合（事件来源为只增不删的 Dexie `studyEvents` 表） |
@@ -107,7 +109,7 @@ pnpm verify:bili    # 真实网络校验 B 站链路，手动执行
 - 长任务走 port + 流式事件，不走一次性 `sendMessage`；每个 port 配 `AbortController`，新请求 abort 旧请求。
 - MV3 SW 会休眠：两个 port 每 20s 调一次 `browser.runtime.getPlatformInfo()` 保活；模块级 `videoInfoCache`、`syncChain`、`chatSyncTimers` 重启即丢，恢复逻辑在 `rehydrateSyncQueue()`。
 - 同步严格串行（`syncChain` 链尾），不要并发发同步请求。
-- 笔记写入用 CAS（`rev` 乐观锁，冲突抛 `NoteRevConflict`），append 类操作必须可幂等（`chatEntryId` 标记）。
+- 笔记读写一律经 NoteStore（面板走 `lib/notes/activeStore.ts` 门面，后台走 `getBackgroundNoteStore()`）：身份是 `noteKey`，文件 CAS 校验 `rev + contentHash`，冲突抛 `NoteFileConflictError`；append 类操作必须可幂等（`chatEntryId` 标记）。
 - 异步事件必须带作用域（`bvid + cid + p`），UI 端过滤过期事件。
 
 **外部调用**
@@ -130,7 +132,7 @@ pnpm verify:bili    # 真实网络校验 B 站链路，手动执行
 | `entrypoints/sidepanel/App.tsx` | 主用户流程与状态机 |
 | `lib/summarize/pipeline.ts` | 分析算法与进度语义 |
 | `lib/llm/client.ts` | SSE/工具调用/截断与错误语义 |
-| `lib/storage/db.ts` | 数据模型与不变量（缓存键、CAS、同步行） |
+| `lib/storage/db.ts` | 数据模型与不变量（缓存键、metadata-only 笔记索引、同步行） |
 | `lib/storage/settings.ts` | 配置选择与默认值来源 |
 | `lib/connectors/registry.ts` | 连接器注册、迁移、工厂与 active 选择 |
 | `lib/connectors/syncTarget.ts` | 同步路由与统一结果形状 |
@@ -150,7 +152,7 @@ pnpm verify:bili    # 真实网络校验 B 站链路，手动执行
 ## Testing & QA
 
 - 框架：Vitest 4，`environment: 'node'`，只收 `test/**/*.test.ts`（`vitest.config.ts`）。
-- 36 个测试文件，按领域一一对应：`test/pipeline.test.ts`、`test/dbNotes.test.ts`、`test/chatStream.test.ts`、`test/mcpConnector.test.ts` 等。新增模块就在 `test/<module>.test.ts` 补。
+- 56 个测试文件，按领域一一对应：`test/pipeline.test.ts`、`test/noteStore.test.ts`、`test/chatStream.test.ts`、`test/mcpConnector.test.ts` 等。新增模块就在 `test/<module>.test.ts` 补。
 - 隔离手段：
   - `test/mockBrowser.ts` 提供内存版 `chrome.storage`，必须**在 `vi.mock` 工厂里动态 import**（避免 hoist 顺序问题）。
   - IndexedDB 用 `fake-indexeddb`。

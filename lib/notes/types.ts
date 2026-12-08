@@ -2,11 +2,10 @@
  * NoteStore 领域端口：笔记页、后台与聊天所有笔记读写的唯一业务接缝（spec #1「测试接缝」）。
  *
  * 数据形状以「笔记身份 noteKey + 元数据 + 正文 + 可视化块」为准：
- * - noteKey 由 bvid、cid、style 拼接，是笔记唯一身份，也是后续文件 frontmatter 与索引主键；
- * - id 只是 Dexie 运行时行号，保留给尚未迁移到 noteKey 的旧引用（聊天目标、同步映射）。
- *   文件化实现可以只认 noteKey。
+ * - noteKey 由 bvid、cid、style 拼接，是笔记唯一身份与文件 frontmatter/索引主键；
+ * - 调用方不感知文件、索引或旧迁移源，只依赖本端口。
  *
- * 本端口先由 Dexie 适配器实现；后续文件实现替换适配器时，调用方不感知存储细节。
+ * 唯一真实实现是文件化 NoteStore；Dexie 只保留 metadata-only 索引。
  */
 import type { NoteStyle } from '../summarize/style';
 import type { VisualBlock } from '../summarize/types';
@@ -19,11 +18,9 @@ export type NoteSource = 'ai' | 'manual' | 'mixed';
 
 /** 笔记唯一身份（bvid-cid-style） */
 export type NoteKey = string;
-/** Dexie 运行时行号；仅用于兼容旧引用，不是领域身份 */
-export type NoteRowId = number;
 
-/** 读取/保存/删除的定位方式：规范身份 noteKey，或旧引用里的运行时行号 */
-export type NoteRef = NoteKey | NoteRowId;
+/** 读取/保存/删除一律按笔记身份 noteKey 定位（数字行号已随 T16 收缩移除） */
+export type NoteRef = NoteKey;
 
 export interface NoteIdentity {
   bvid: string;
@@ -70,8 +67,6 @@ export interface NoteMeta {
 
 /** 完整笔记：元数据 + 正文 + 可选可视化块 */
 export interface NoteRecord extends NoteMeta {
-  /** Dexie 行号；文件化后可能缺失，调用方不应依赖 */
-  id?: NoteRowId;
   contentMd: string;
   blocks?: VisualBlock[];
 }

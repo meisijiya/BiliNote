@@ -16,21 +16,27 @@ vi.mock('wxt/browser', () => ({
     },
   },
 }));
-import {
-  backfillStudyEvents,
-  createNote,
-  db,
-  deleteNote,
-  deleteSummaryCache,
-  recordStudyEvent,
-  saveSummary,
-} from '../lib/storage';
+import { backfillStudyEvents, db, deleteSummaryCache, recordStudyEvent, saveSummary } from '../lib/storage';
+
+async function seedLegacyNote(): Promise<number> {
+  return (await db.notes.add({
+    bvid: 'BV1',
+    cid: 1,
+    title: 'n',
+    contentMd: 'x',
+    template: 'blank',
+    source: 'manual',
+    dirty: false,
+    rev: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  })) as number;
+}
 
 beforeEach(async () => {
   for (const k of Object.keys(memory)) delete memory[k];
   await Promise.all([
     db.notes.clear(),
-    db.noteVersions.clear(),
     db.summaries.clear(),
     db.studyEvents.clear(),
     db.chatTurns.clear(),
@@ -40,10 +46,11 @@ beforeEach(async () => {
 });
 
 describe('studyEvents 只增不删', () => {
-  it('删除笔记后事件仍在', async () => {
-    const note = await createNote({ bvid: 'BV1', cid: 1, title: 'n', contentMd: 'x' });
+  it('删除旧 Dexie 笔记行后事件仍在', async () => {
+    const noteId = await seedLegacyNote();
+    await recordStudyEvent({ key: `note:${noteId}`, kind: 'note', bvid: 'BV1', cid: 1 });
     expect(await db.studyEvents.count()).toBe(1);
-    await deleteNote(note.id!);
+    await db.notes.delete(noteId);
     expect(await db.notes.count()).toBe(0);
     expect(await db.studyEvents.count()).toBe(1);
   });
@@ -70,7 +77,7 @@ describe('studyEvents 只增不删', () => {
   });
 
   it('首次回填只从存量数据补一次，之后不再重复', async () => {
-    await createNote({ bvid: 'BV1', cid: 1, title: 'n', contentMd: 'x' });
+    await seedLegacyNote();
     await db.studyEvents.clear();
     await backfillStudyEvents();
     const once = await db.studyEvents.count();
@@ -80,7 +87,7 @@ describe('studyEvents 只增不删', () => {
   });
 
   it('先落了新事件也不会跳过历史回填', async () => {
-    await createNote({ bvid: 'BV1', cid: 1, title: 'n', contentMd: 'x' });
+    await seedLegacyNote();
     await db.studyEvents.clear();
     await recordStudyEvent({ key: 'qa:new', kind: 'qa' });
     await backfillStudyEvents();

@@ -1006,7 +1006,6 @@ export default function App() {
         .sendMessage({
           type: 'noteSaved',
           noteKey: saved.noteKey,
-          ...(saved.id !== undefined ? { noteId: saved.id } : {}),
         })
         .catch(() => {});
       void refreshSyncInfo(saved.noteKey);
@@ -1112,7 +1111,6 @@ export default function App() {
         .sendMessage({
           type: 'noteSaved',
           noteKey: saved.noteKey,
-          ...(saved.id !== undefined ? { noteId: saved.id } : {}),
         })
         .catch(() => {});
       void refreshSyncInfo(saved.noteKey);
@@ -1194,12 +1192,7 @@ export default function App() {
   // Chat 写笔记广播：笔记未在编辑时跟随刷新；正在编辑则草稿优先（§9.13 并发两份都保留）
   useEffect(() => {
     const listener = (msg: unknown) => {
-      const m = msg as {
-        type?: string;
-        noteId?: number;
-        noteKey?: string;
-        message?: string;
-      };
+      const m = msg as { type?: string; noteKey?: string; message?: string };
       if (m?.type === 'notePendingDiscarded') {
         // pending 队列里对应的聊天轮次已删除：明确告知，不静默丢弃
         setSaveToast({
@@ -1213,7 +1206,6 @@ export default function App() {
       if (m?.type !== 'noteChanged') return;
       const c = ctxRef.current;
       if (c) void loadNotes(c.bvid);
-      // 文件化笔记按 noteKey 刷新同步状态；旧数字行号（迁移前）不再承担同步身份
       if (typeof m.noteKey === 'string') void refreshSyncInfo(m.noteKey);
       if (draftRef.current !== savedDraftRef.current) return; // 用户有未落盘修改：草稿优先
       const key = activeNoteKeyRef.current;
@@ -1233,22 +1225,20 @@ export default function App() {
     return () => browser.runtime.onMessage.removeListener(listener);
   }, [loadNotes, refreshSyncInfo]);
 
-  /** 「查看」写入回执：切到笔记 Tab 并打开对应笔记（支持 noteKey 或旧行号） */
+  /** 「查看」写入回执：切到笔记 Tab 并按 noteKey 打开对应笔记 */
   const openNotes = useCallback(
-    async (ref?: NoteRef) => {
+    async (noteKey?: string) => {
       await flushDraft();
       setActiveTab('notes');
       if (noteConflictRef.current) {
         setNoteNotice('当前笔记存在文件冲突：请先选择「重新加载文件」或「用我的版本覆盖」');
         return;
       }
-      if (ref === undefined) return;
+      if (noteKey === undefined) return;
       const c = ctxRef.current;
       const rows = c ? await loadNotes(c.bvid) : await loadAllNotes();
       const note =
-        (typeof ref === 'number'
-          ? rows.find((row) => row.id === ref)
-          : rows.find((row) => row.noteKey === ref)) ?? (await noteStore.get(ref));
+        rows.find((row) => row.noteKey === noteKey) ?? (await noteStore.get(noteKey));
       if (!note) return;
       setActiveNoteKey(note.noteKey);
       noteRevRef.current = note.rev;
@@ -1382,7 +1372,6 @@ export default function App() {
       (n) => n.cid === c.cid && n.style === style && n.source !== 'manual',
     );
     let noteKey: string | undefined;
-    let noteRowId: number | undefined;
     let noteRev = 1;
     let finalMd = courseMd;
     let mergedIntoExisting = false;
@@ -1402,7 +1391,6 @@ export default function App() {
           },
         );
         noteKey = saved.noteKey;
-        noteRowId = saved.id;
         noteRev = saved.rev;
         mergedIntoExisting = true;
       } catch (e) {
@@ -1430,7 +1418,6 @@ export default function App() {
             },
           );
           noteKey = saved.noteKey;
-          noteRowId = saved.id;
           noteRev = saved.rev;
           mergedIntoExisting = true;
         } catch (e2) {
@@ -1456,7 +1443,6 @@ export default function App() {
         duration: c.pages[c.p - 1]?.duration ?? c.duration,
       });
       noteKey = created.noteKey;
-      noteRowId = created.id;
       noteRev = created.rev;
     }
     await loadNotes(c.bvid);
@@ -1475,7 +1461,6 @@ export default function App() {
         .sendMessage({
           type: 'noteSaved',
           noteKey,
-          ...(noteRowId !== undefined ? { noteId: noteRowId } : {}),
         })
         .catch(() => {});
       void refreshSyncInfo(noteKey);
@@ -1733,7 +1718,7 @@ export default function App() {
   const syncNow = async (force: boolean) => {
     const key = activeNoteKeyRef.current;
     const fallback: TargetSyncRow = {
-      ...(key ? { noteKey: key } : {}),
+      noteKey: key ?? '',
       connectorId: '',
       lastSyncedAt: 0,
       notionLastEditedTime: '',
@@ -2171,7 +2156,7 @@ export default function App() {
               reloadChatState={reloadChatState}
               flushDraft={flushDraft}
               onSeek={seek}
-              onOpenNotes={(noteId) => void openNotes(noteId)}
+              onOpenNotes={(noteKey) => void openNotes(noteKey)}
               style={style}
             />
           ) : (

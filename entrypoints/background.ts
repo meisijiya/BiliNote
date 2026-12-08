@@ -51,14 +51,12 @@ import {
   saveConnectorSync,
   upsertVideo,
   getActiveProfile,
-  getNote,
   getNotionConfig,
   getNotionMapping,
   getLatestConnectorSync,
   getSttConfig,
   type ModelProfile,
   type SubtitleSource,
-  type SyncRef,
 } from '../lib/storage';
 import {
   buildChatContext,
@@ -155,24 +153,24 @@ async function getActiveTabId(): Promise<number | null> {
 
 // ---------- 知识库同步（串行队列，PRD F-07 / 6.5；路由到当前默认写入目标） ----------
 
-async function doSyncNote(ref: SyncRef, force?: boolean): Promise<TargetSyncRow> {
-  return syncNoteToTarget(ref, { force });
+async function doSyncNote(noteKey: string, force?: boolean): Promise<TargetSyncRow> {
+  return syncNoteToTarget(noteKey, { force });
 }
 
 // 所有同步任务经同一队列串行执行（配合客户端限流，避免突发请求打满 3 QPS）
 let syncChain: Promise<unknown> = Promise.resolve();
 
-function enqueueSync(ref: SyncRef, force?: boolean): Promise<TargetSyncRow> {
-  const job = syncChain.then(() => doSyncNote(ref, force));
+function enqueueSync(noteKey: string, force?: boolean): Promise<TargetSyncRow> {
+  const job = syncChain.then(() => doSyncNote(noteKey, force));
   syncChain = job.catch(() => undefined);
   return job;
 }
 
 /**
  * 笔记保存后的自动同步（prefs.autoSyncNotion，**默认关闭**；目标 = 当前默认知识库连接）。
- * 文件化笔记按 noteKey 直接推送；旧数字行号只有已落盘为文件时才推送。
+ * 文件化笔记按 noteKey 直接推送；没有索引（未落盘）时静默跳过。
  */
-async function maybeAutoSync(ref: number | string): Promise<void> {
+async function maybeAutoSync(noteKey: string): Promise<void> {
   const prefs = await getPrefs();
   if (!prefs.autoSyncNotion) return;
   const profile = await getActiveConnectorProfile();
@@ -181,14 +179,6 @@ async function maybeAutoSync(ref: number | string): Promise<void> {
     // 保持旧行为：Notion 未完成令牌 + 根页面配置时静默跳过
     const config = await getNotionConfig();
     if (!config?.token || !config.rootPageId) return;
-  }
-  let noteKey = ref;
-  if (typeof ref === 'number') {
-    const note = await getNote(ref);
-    if (!note) return;
-    noteKey = makeNoteKey({ bvid: note.bvid, cid: note.cid, style: note.style });
-    // 未落盘为文件（迁移前）没有可同步的正文来源，静默跳过
-    if (!(await db.noteIndex.get(noteKey))) return;
   }
   await enqueueSync(noteKey);
 }
@@ -289,7 +279,7 @@ async function getPlaybackTimeSnapshot(): Promise<number | null> {
 }
 
 /** Chat 写笔记后广播（Side Panel 用于刷新笔记视图） */
-function broadcastNoteChanged(ref: { noteId?: number; noteKey?: string } = {}): void {
+function broadcastNoteChanged(ref: { noteKey: string }): void {
   void browser.runtime.sendMessage({ type: 'noteChanged', ...ref }).catch(() => {});
 }
 
@@ -700,7 +690,6 @@ async function handleChatAsk(
         broadcastNoteChanged({ noteKey: writtenKey });
         emit({
           type: 'note-written',
-          ...(note.id !== undefined ? { noteId: note.id } : {}),
           noteKey: writtenKey,
           noteTitle: note.title,
           chatEntryId: turn.id,
@@ -1315,15 +1304,12 @@ export default defineBackground(() => {
             return;
           }
           case 'notionSyncNote': {
-            const ref = msg.noteKey ?? msg.noteId;
-            if (ref === undefined) throw new Error('缺少笔记身份（noteKey）');
-            const mapping = await enqueueSync(ref, msg.force);
+            const mapping = await enqueueSync(msg.noteKey, msg.force);
             sendResponse({ ok: true, data: mapping });
             return;
           }
           case 'notionSyncStatus': {
-            const ref = msg.noteKey ?? msg.noteId;
-            const mapping = ref === undefined ? undefined : await getNotionMapping(ref);
+            const mapping = await getNotionMapping(msg.noteKey);
             sendResponse({ ok: true, data: mapping ?? null });
             return;
           }
@@ -1382,14 +1368,12 @@ export default defineBackground(() => {
             return;
           }
           case 'connectorSyncStatus': {
-            const ref = msg.noteKey ?? msg.noteId;
-            const row = ref === undefined ? null : await getTargetSyncRow(ref);
+            const row = await getTargetSyncRow(msg.noteKey);
             sendResponse({ ok: true, data: row });
             return;
           }
           case 'noteSaved': {
-            const ref = msg.noteKey ?? msg.noteId;
-            if (ref !== undefined) await maybeAutoSync(ref);
+            await maybeAutoSync(msg.noteKey);
             // 目录权限已恢复 / 面板保存成功：尝试补写待写队列
             await flushPendingNoteWrites();
             sendResponse({ ok: true, data: null });
@@ -1471,8 +1455,6 @@ export default defineBackground(() => {
             sendResponse({
               ok: true,
               data: {
-                ...(note.id !== undefined ? { noteId: note.id } : {}),
-                noteKey,
                 noteTitle: note.title,
               },
             });

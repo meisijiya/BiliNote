@@ -20,6 +20,7 @@ beforeEach(async () => {
   clock = 1_000;
   dir = fakeDirectoryHandle();
   await db.noteIndex.clear();
+  await db.notes.clear();
 });
 
 function input(overrides: Partial<Parameters<typeof store.create>[0]> = {}) {
@@ -224,6 +225,18 @@ describe('CAS 冲突与写失败', () => {
 
     expect(await db.noteIndex.get(note.noteKey)).toEqual(row);
     expect(noteFileAt(note.filePath!).content).toContain('# 正文');
+  });
+});
+
+describe('Dexie 只存元数据', () => {
+  it('笔记读写只动文件与索引，不向 notes 表写入；旧版本表已不存在', async () => {
+    expect(db.tables.map((table) => table.name)).not.toContain('noteVersions');
+
+    const note = await store.create(input());
+    await store.save(note.noteKey, { contentMd: '# 第二版' }, { expectedRev: 1 });
+    await store.remove(note.noteKey);
+
+    expect(await db.notes.count()).toBe(0);
   });
 });
 
