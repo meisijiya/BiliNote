@@ -8,6 +8,7 @@
  * - 复制进度通过注入的 `broadcast` 广播给设置页，不阻塞 UI。
  */
 import type { BindingDirRow } from '../storage/db';
+import { db } from '../storage/db';
 import {
   NOTES_DIR_NAME,
   clearBindingCandidate,
@@ -26,7 +27,12 @@ import {
   type CopyProgress,
   type ReindexAfterCopy,
 } from './bindingCopy';
-import { FileServiceError, type NotesDirectoryHandle } from './fileService';
+import {
+  FileServiceError,
+  createFileService,
+  type NotesDirectoryHandle,
+} from './fileService';
+import { rebuildNoteIndex, scanNotesDirectory } from './scan';
 
 export interface BindingCopyHandlerDeps {
   loadSource?: () => Promise<BindingDirRow | null>;
@@ -81,11 +87,15 @@ async function existingNotesDirectory(
 }
 
 /**
- * 扫描重建索引的当前实现：尚无扫描模块（#13 未合并），索引路径是相对笔记目录的，
- * 切换后仍然指向新目录里的同名文件，所以这里是空操作。
- * #13 合并后替换为：`await scanNotesDirectory(notesDir)`。
+ * 切换后的索引重建：以新目录的文件为真相扫描，按 frontmatter 的 `noteKey`
+ * 重建 `noteIndex`（扫描不到的旧行一并删除）。
+ * 直接为本次目标目录构造文件服务，避免在 offscreen 内再发一次跨进程文件请求。
  */
-export const reindexAfterCopy: ReindexAfterCopy = async () => {};
+export const reindexAfterCopy: ReindexAfterCopy = async (notesDir) => {
+  const files = createFileService({ getDirectory: async () => notesDir });
+  const scan = await scanNotesDirectory({ files });
+  await rebuildNoteIndex(db.noteIndex, scan);
+};
 
 /**
  * 创建 offscreen 的更换绑定目录处理器。
