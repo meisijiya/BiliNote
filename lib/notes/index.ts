@@ -7,11 +7,13 @@ export * from './contentHash';
 export * from './blocksSidecar';
 export * from './history';
 export * from './migrate';
+export * from './migrateReferences';
 export * from './fileNoteStore';
 export * from './pendingWrites';
 export * from './noteListView';
 export * from './manualSync';
 export * from './trash';
+export * from './scan';
 export * from './externalState';
 export { buildNoteIndexRow } from './noteIndexRow';
 export {
@@ -22,10 +24,16 @@ export {
   restoreTrashEntry,
   purgeTrashEntry,
   ensureTrashCleanup,
+  rescanNotesDirectory,
   detectExternalNotes,
   keepExternalDuplicate,
   assignExternalNewKey,
   removeExternalMissingIndex,
   externalNoteHistory,
 } from './activeStore';
-export type { NoteAccess, NoteStoreMode, ExternalNoteReport } from './activeStore';
+export type {
+  NoteAccess,
+  NoteStoreMode,
+  NotesRescanResult,
+  ExternalNoteReport,
+} from './activeStore';

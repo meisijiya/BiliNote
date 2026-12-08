@@ -208,6 +208,56 @@ describe('detectExternalNoteStates：五种状态', () => {
     expect(stateOf(states)?.blocksStale).toBe(false);
   });
 
+  it('多份文件同 noteKey 且 blocks 不一致 → duplicate 优先，blocksStale 仍标记', () => {
+    const states = detectExternalNoteStates({
+      notes: [
+        scanned(MAIN, {
+          meta: { contentHash: 'old-hash' },
+          hasBlocks: true,
+          actualContentHash: 'new-hash',
+        }),
+        scanned(COPY, { path: COPY }),
+      ],
+      index: [indexRowOf(MAIN, { contentHash: 'old-hash' }, true)],
+    });
+    const state = stateOf(states)!;
+    expect(state.status).toBe('duplicate');
+    expect(state.blocksStale).toBe(true);
+    expect(state.candidates[0]!.path).toEqual(MAIN);
+  });
+
+  it('混合状态按 noteKey 汇总：missing / renamed / ok 互不串', () => {
+    const otherKey = 'bvid-cid-style';
+    const states = detectExternalNoteStates({
+      notes: [
+        scanned(COPY),
+        scanned(['别的课程 [BV2b]', 'P1 [standard].md'], {
+          meta: { noteKey: otherKey, bvid: 'BV2b', cid: 200 },
+          noteKey: otherKey,
+          path: ['别的课程 [BV2b]', 'P1 [standard].md'],
+        }),
+      ],
+      index: [
+        indexRowOf(MAIN),
+        indexRowOf(['别的课程 [BV2b]', 'P1 [standard].md'], {
+          noteKey: otherKey,
+          bvid: 'BV2b',
+          cid: 200,
+        }),
+        indexRowOf(['已删除 [BV3c]', 'P1 [standard].md'], {
+          noteKey: 'BV3c-300-standard',
+          bvid: 'BV3c',
+          cid: 300,
+        }),
+      ],
+    });
+    expect(Object.fromEntries(states.map((state) => [state.noteKey, state.status]))).toEqual({
+      'BV3c-300-standard': 'missing',
+      [otherKey]: 'ok',
+      [KEY]: 'renamed',
+    });
+  });
+
   it('文件有、索引没有 → unindexed', () => {
     const states = detectExternalNoteStates({ notes: [scanned(MAIN)], index: [] });
     expect(stateOf(states)?.status).toBe('unindexed');

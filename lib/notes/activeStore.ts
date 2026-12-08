@@ -26,7 +26,6 @@ import {
   type KeepDuplicateResult,
   type NoteHistoryVersion,
 } from './externalState';
-import { scanNotesDirectory } from './scan';
 import {
   cleanupTrashNotes,
   listTrashNotes,
@@ -36,6 +35,12 @@ import {
   type TrashDeps,
   type TrashEntry,
 } from './trash';
+import {
+  rebuildNoteIndex,
+  scanNotesDirectory,
+  type NoteScanProgress,
+  type NoteScanResult,
+} from './scan';
 import type { NoteStore } from './types';
 import type { FileService } from './fileService';
 
@@ -100,6 +105,26 @@ export function purgeTrashEntry(entryName: string): Promise<void> {
   return purgeTrashNote(trashDeps(), entryName);
 }
 
+export interface NotesRescanResult {
+  scan: NoteScanResult;
+  /** 写入（覆盖）的索引行数 */
+  indexed: number;
+  /** 清掉的幽灵索引 noteKey（文件已不存在） */
+  removed: string[];
+}
+
+/**
+ * 重新绑定目录后的恢复入口：扫描 `BiliNote/`（任意深度）并按 frontmatter 的
+ * `noteKey` 重建 `noteIndex`。扫描/权限错误原样抛出（失败关闭），由界面提示。
+ */
+export async function rescanNotesDirectory(
+  options: { onProgress?(progress: NoteScanProgress): void } = {},
+): Promise<NotesRescanResult> {
+  const scan = await scanNotesDirectory({ files: panelFileService() }, options);
+  const { indexed, removed } = await rebuildNoteIndex(db.noteIndex, scan);
+  return { scan, indexed, removed };
+}
+
 let cleanupInFlight: Promise<TrashCleanupOutcome> | null = null;
 
 /**
@@ -139,10 +164,10 @@ export async function detectExternalNotes(): Promise<ExternalNoteReport> {
   const updates = await applyExternalIndex({ files, index: db.noteIndex }, states);
   const reindexed = new Set(updates.map((update) => update.noteKey));
 
-  // 重命名/新文件已经写回索引，只剩 blocks 过期时换个状态继续提示
+  // 重命名/新文件已经写回索引，不再作为问题展示；只剩 blocks 过期时继续提示
   const issues = states.flatMap((state): ExternalNoteState[] => {
-    if (state.blocksStale && reindexed.has(state.noteKey) && state.status !== 'duplicate') {
-      return [{ ...state, status: 'blocks-stale' }];
+    if (reindexed.has(state.noteKey)) {
+      return state.blocksStale ? [{ ...state, status: 'blocks-stale' }] : [];
     }
     return externalIssueStates([state]);
   });

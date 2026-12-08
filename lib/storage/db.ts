@@ -135,9 +135,9 @@ export type NotionSyncStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'con
 /** 本地笔记 ↔ Notion 页面树映射（PRD 6.3 / F-07） */
 export interface NotionMappingRow {
   id?: number;
-  /** 旧引用：Dexie 笔记行号（文件化笔记没有行号；迁移前仅旧映射有值） */
+  /** 旧引用：Dexie 笔记行号（文件化笔记没有行号；仅旧映射有值，T16 收缩） */
   noteId?: number;
-  /** 笔记身份（noteKey）：新映射一律以它定位，不必依赖运行时行号 */
+  /** 笔记身份（noteKey）：新映射一律以它定位；旧行由 T8 迁移写入 */
   noteKey?: string;
   /** 上次成功同步时的正文摘要（内容未变则跳过推送） */
   contentHash?: string;
@@ -647,9 +647,9 @@ export type ConnectorSyncStatus = 'pending' | 'syncing' | 'synced' | 'error';
 /** 本地笔记 ↔ 非 Notion 连接器外部文档映射（知识连接 v1，讨论稿 §2） */
 export interface ConnectorSyncRow {
   id?: number;
-  /** 旧引用：Dexie 笔记行号（文件化笔记没有行号） */
+  /** 旧引用：Dexie 笔记行号（文件化笔记没有行号；仅旧映射有值，T16 收缩） */
   noteId?: number;
-  /** 笔记身份（noteKey） */
+  /** 笔记身份（noteKey）；旧行由 T8 迁移写入 */
   noteKey?: string;
   /** ConnectorProfile.id */
   connectorId: string;
