@@ -297,7 +297,12 @@ async function resolveTargetPath(
   const indexed = await deps.index.get(noteKey);
   if (indexed?.path && indexed.path.length > 0) {
     const text = await readOptional(deps.files, indexed.path);
-    if (text !== undefined) return { path: indexed.path, text };
+    // 只复用仍属于同一 noteKey 的文件位置；索引过期到别的笔记路径时按标准路径重建
+    if (text !== undefined) {
+      const doc = parseNoteFile(text);
+      const meta = doc ? readNoteMeta(doc) : undefined;
+      if (meta?.noteKey === noteKey) return { path: indexed.path, text };
+    }
   }
   return {
     path: buildNoteFilePaths({

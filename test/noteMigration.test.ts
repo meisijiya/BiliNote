@@ -208,6 +208,48 @@ describe('正常迁移', () => {
     expect(progress.every((item) => item.total === 2)).toBe(true);
   });
 
+  it('索引指向别的 noteKey 文件时不覆盖，按标准路径重建', async () => {
+    const row = await seedRow({ bvid: 'BVtarget', title: '目标课程' });
+    // 只放文件、不放进 Dexie：模拟索引过期指向另一篇笔记的文件
+    const foreign: NoteRow = {
+      id: 999,
+      bvid: 'BVother',
+      cid: 104,
+      title: '别人的课程',
+      contentMd: '# 别的正文',
+      template: 'blank',
+      source: 'manual',
+      dirty: true,
+      rev: 1,
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const foreignPath = expectedPath(foreign);
+    seedNoteFile(foreignPath, existingNoteText(foreign, '# 别人的内容'));
+    await db.noteIndex.put({
+      noteKey: noteKeyOf(row),
+      bvid: row.bvid,
+      cid: row.cid,
+      style: 'standard',
+      title: row.title,
+      template: row.template,
+      source: row.source,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      rev: 1,
+      contentHash: 'stale',
+      path: foreignPath,
+      hasBlocks: false,
+      indexedAt: 1,
+    });
+
+    const report = await migrateNotes(deps());
+
+    expect(report.results[0]!.status).toBe('migrated');
+    expect(fileAt(foreignPath)!.content).toContain('# 别人的内容');
+    expect(fileAt(expectedPath(row))!.content).toContain(row.contentMd);
+  });
+
   it('目标文件内容一致时只补索引，不重写文件', async () => {
     const row = await seedRow();
     const path = expectedPath(row);
