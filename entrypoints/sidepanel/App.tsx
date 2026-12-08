@@ -1,5 +1,5 @@
 /** Side Panel 主界面：课程 / 对话 / 笔记 / 我的 四 Tab + 顶部 CourseContextBar（讨论稿 §6） */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
 import TimestampLink from '../../components/TimestampLink';
 import MarkdownPreview from '../../components/MarkdownPreview';
@@ -10,6 +10,7 @@ import {
   Badge,
   Button,
   Card,
+  Input,
   ProgressBar,
   SectionTitle,
   type BadgeTone,
@@ -26,10 +27,12 @@ import {
   NotebookPenIcon,
   OctagonXIcon,
   RefreshCwIcon,
+  SearchIcon,
   SettingsIcon,
   SparklesIcon,
   Trash2Icon,
   TriangleAlertIcon,
+  XIcon,
   ZapIcon,
 } from '../../components/icons';
 import { formatTimestamp } from '../../lib/types';
@@ -44,10 +47,14 @@ import {
   type SubtitleSource,
 } from '../../lib/storage';
 import {
+  buildNoteCards,
   NoteConflictError,
   NoteFileConflictError,
+  noteForPart,
+  noteForStyle,
   noteStore,
   resolveNoteAccess,
+  searchNoteCards,
   type NoteAccess,
   type NoteRecord,
   type NoteRef,
@@ -176,6 +183,40 @@ function viewKeyOf(id: { bvid: string; cid: number }, style: NoteStyle): string 
   return `${id.bvid}:${id.cid}:${style}`;
 }
 
+/**
+ * 笔记卡片封面：只消费封面 URL；没有 URL、空白 URL 或图片加载失败时显示占位图。
+ * 不下载、不缓存封面（spec #1「封面只存 URL」）。
+ */
+function NoteCover({ url }: { url?: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [url]);
+  if (!url || failed) {
+    return (
+      <span className="flex h-[48px] w-[76px] shrink-0 items-center justify-center rounded-lg gradient-brand">
+        <ClapperboardIcon size={18} className="text-white" />
+      </span>
+    );
+  }
+  return (
+    <img
+      src={url}
+      alt=""
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="h-[48px] w-[76px] shrink-0 rounded-lg object-cover"
+    />
+  );
+}
+
+/** 详情页分P/风格 chip 的选中态样式 */
+function chipClass(active: boolean): string {
+  return `rounded-full px-2 py-0.5 text-xs transition-colors cursor-pointer ${
+    active
+      ? 'bg-brand-soft dark:bg-brand-soft-dark text-brand-500 dark:text-brand-300'
+      : 'bg-surface-2 dark:bg-surface-2-dark text-ink-2 dark:text-ink-2-dark hover:text-ink dark:hover:text-ink-dark'
+  }`;
+}
+
 export default function App() {
   const [ctx, setCtx] = useState<VideoContextInfo | null>(null);
   /** 首次 getVideoContext 返回后置 true：区分「还没探测」与「确认无视频页」 */
@@ -237,7 +278,8 @@ export default function App() {
   } | null>(null);
   const [libraryNoteKey, setLibraryNoteKey] = useState<string | null>(null);
   const [allNotes, setAllNotes] = useState<NoteRecord[] | null>(null);
-  const [allNoteKey, setAllNoteKey] = useState<string | null>(null);
+  /** 笔记页顶部搜索框：标题搜索（大小写不敏感、trim） */
+  const [noteQuery, setNoteQuery] = useState('');
 
   // ---- 当前视频的分析视图（按 视频+分P+风格 隔离） ----
   const currentKey = ctx && style ? viewKeyOf(ctx, style) : null;
@@ -283,7 +325,19 @@ export default function App() {
   const noteHashRef = useRef<string | undefined>(undefined);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const activeNote = notes.find((n) => n.noteKey === activeNoteKey);
+  /** 笔记页数据源：有视频看当前视频，无视频看全部（含 Dexie 迁移预览） */
+  const noteSource = ctx ? notes : allNotes;
+  const activeNote = noteSource?.find((n) => n.noteKey === activeNoteKey);
+  /** 按视频聚合的卡片；详情页只消费这里的视频/分P/风格信息 */
+  const noteCards = useMemo(() => buildNoteCards(noteSource ?? []), [noteSource]);
+  const visibleCards = useMemo(() => searchNoteCards(noteCards, noteQuery), [noteCards, noteQuery]);
+  const activeCard = activeNote
+    ? noteCards.find((card) => card.bvid === activeNote.bvid)
+    : undefined;
+  const noteTotal = noteCards.reduce((sum, card) => sum + card.noteCount, 0);
+  /** 访问模式跟随 resolveNoteAccess；未探测完前沿用旧行为按可读可写处理 */
+  const canReadNotes = noteAccess?.canReadContent ?? true;
+  const canWriteNotes = noteAccess?.canWrite ?? true;
   /** 外部同步仍按 Dexie 行号工作；文件化笔记没有行号 */
   const activeNoteRowId = activeNote?.id;
   const activeNoteRowIdRef = useRef(activeNoteRowId);
@@ -607,7 +661,12 @@ export default function App() {
       void browser.runtime.sendMessage({ type: 'seek', seconds, p: c.p }).catch(() => {});
       return;
     }
-    if (viewing) openVideoAt(viewing.course, viewing.course.latestCid, seconds);
+    if (viewing) {
+      openVideoAt(viewing.course, viewing.course.latestCid, seconds);
+      return;
+    }
+    // 无视频的笔记详情：新标签打开该笔记对应的视频与分P位置
+    if (activeNote) openAt(activeNote.bvid, activeNote.cid, seconds);
   };
 
   const openOptions = () => void browser.runtime.openOptionsPage();
@@ -635,6 +694,22 @@ export default function App() {
       return rows;
     } catch {
       /* 目录/IndexedDB 未就绪 */
+      return [];
+    }
+  }, []);
+
+  /**
+   * 无视频上下文：拉全部笔记（文件索引或 Dexie 迁移预览）并复核访问模式。
+   * 卡片列表与全页详情共用这份数据。
+   */
+  const loadAllNotes = useCallback(async (): Promise<NoteRecord[]> => {
+    try {
+      setNoteAccess(await resolveNoteAccess());
+      const rows = await noteStore.list();
+      setAllNotes(rows);
+      return rows;
+    } catch {
+      setAllNotes([]);
       return [];
     }
   }, []);
@@ -799,17 +874,8 @@ export default function App() {
       return;
     }
     void listCourseLibrary().then(setLibrary);
-    if (activeTab === 'notes') {
-      void (async () => {
-        try {
-          setNoteAccess(await resolveNoteAccess());
-          setAllNotes(await noteStore.list());
-        } catch {
-          setAllNotes([]);
-        }
-      })();
-    }
-  }, [ctx?.bvid, ctx?.cid, activeTab]);
+    if (activeTab === 'notes') void loadAllNotes();
+  }, [ctx?.bvid, ctx?.cid, activeTab, loadAllNotes]);
   const [chatState, setChatState] = useState<ChatStatePayload | null>(null);
   const [playbackTime, setPlaybackTime] = useState(0);
 
@@ -887,8 +953,9 @@ export default function App() {
     async (ref?: NoteRef) => {
       await flushDraft();
       setActiveTab('notes');
-      if (ref === undefined || !ctxRef.current) return;
-      const rows = await loadNotes(ctxRef.current.bvid);
+      if (ref === undefined) return;
+      const c = ctxRef.current;
+      const rows = c ? await loadNotes(c.bvid) : await loadAllNotes();
       const note =
         (typeof ref === 'number'
           ? rows.find((row) => row.id === ref)
@@ -907,7 +974,7 @@ export default function App() {
       setIndexStale(note.indexStale === true);
       if (note.id !== undefined) void refreshSyncInfo(note.id);
     },
-    [flushDraft, loadNotes, refreshSyncInfo],
+    [flushDraft, loadNotes, loadAllNotes, refreshSyncInfo],
   );
 
   const switchTab = (key: TabKey) => {
@@ -958,11 +1025,27 @@ export default function App() {
     noteHashRef.current = src.contentHash;
     setDraft(src.contentMd);
     setSavedDraft(src.contentMd);
-    setPreview(false);
+    // 全页详情默认渲染预览，编辑是显式切换
+    setPreview(true);
     setSyncInfo(null);
     setNoteNotice('');
     setNoteConflict(null);
     setIndexStale(src.indexStale === true);
+  };
+
+  /** 卡片/分P/风格 chip → 打开该笔记的全页详情（数据源里没有时交给 noteStore.get） */
+  const openDetailNote = (noteKey?: string) => {
+    if (!noteKey || noteKey === activeNoteKey) return;
+    const note = noteSource?.find((n) => n.noteKey === noteKey);
+    if (note) {
+      void selectNote(note);
+      return;
+    }
+    void (async () => {
+      await flushDraft();
+      const fresh = await noteStore.get(noteKey);
+      if (fresh) await selectNote(fresh);
+    })();
   };
 
   /**
@@ -1131,12 +1214,14 @@ export default function App() {
     void setPrefs({ contentScale: next });
   };
 
-  const collapseNote = () => {
+  /** 全页详情返回列表：先落盘，再按当前上下文刷新卡片数据 */
+  const closeNoteDetail = () => {
     void (async () => {
       await flushDraft();
-      const bvid = ctxRef.current?.bvid;
-      if (bvid) await loadNotes(bvid);
+      if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
+      else await loadAllNotes();
       setActiveNoteKey(null);
+      setPreview(true);
       setNoteConflict(null);
       setIndexStale(false);
     })();
@@ -1255,6 +1340,7 @@ export default function App() {
       setIndexStale(false);
     }
     if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
+    else await loadAllNotes();
   };
 
   const syncNow = async (force: boolean) => {
@@ -1840,279 +1926,339 @@ export default function App() {
           )}
         </div>
 
+
         {/* ================= 笔记 Tab ================= */}
         <div className={activeTab === 'notes' ? 'space-y-4' : 'hidden'}>
-        {ctx && status !== 'no-video' && status !== 'loading' ? (
-          <Card>
-            <SectionTitle
-              icon={<NotebookPenIcon />}
-              title="笔记"
-              aside={undefined}
-            />
+          {activeNote ? (
+            /* 全页详情：占满笔记 Tab，默认预览，返回回到卡片列表 */
+            <Card>
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="link"
+                  size="sm"
+                  onClick={closeNoteDetail}
+                  className="shrink-0 px-0"
+                >
+                  ← 返回
+                </Button>
+                <p
+                  className="min-w-0 flex-1 truncate text-[13px] font-medium"
+                  title={activeNote.title}
+                >
+                  {activeNote.title}
+                </p>
+                <Badge tone={syncBadge(syncInfo, activeNote).tone}>
+                  {syncBadge(syncInfo, activeNote).text}
+                </Badge>
+              </div>
 
-            <div className="space-y-3">
               {noteNotice && (
-                <p className="flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+                <p className="mt-2 flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+                  <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+                  <span>{noteNotice}</span>
+                </p>
+              )}
+
+              {noteConflict && (
+                <div className="mt-2 space-y-2 rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+                  <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+                    <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+                    <span>
+                      笔记文件已被外部修改，当前草稿尚未保存。重新加载会以文件为准、
+                      丢弃未保存的修改；覆盖会把外部版本存入 .history/。
+                    </span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={saving}
+                      onClick={() => void reloadFromFile()}
+                    >
+                      重新加载文件
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={saving || !canWriteNotes}
+                      onClick={() => void overwriteWithDraft()}
+                    >
+                      {saving ? '覆盖中…' : '用我的版本覆盖'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {indexStale && !noteConflict && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 rounded-[10px] bg-surface-2 dark:bg-surface-2-dark px-3 py-2 text-xs text-ink-2 dark:text-ink-2-dark">
+                  <span className="flex-1">
+                    文件已被外部修改，索引仍是旧版本。可重新加载以同步。
+                  </span>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    onClick={() => void reloadFromFile('已重新加载并同步索引')}
+                  >
+                    重新加载
+                  </Button>
+                </div>
+              )}
+
+              {noteAccess && noteAccess.mode !== 'file' && (
+                <p className="mt-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
+                  {noteAccess.mode === 'dexie-preview'
+                    ? '尚未绑定笔记目录：这是 Dexie 存量预览（只读）。绑定目录后笔记会保存为 Markdown 文件。'
+                    : '笔记目录当前不可用：正文与写入均不可用。请到设置页重新授权。'}
+                </p>
+              )}
+
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+                {canWriteNotes ? (
+                  <Button variant="link" size="sm" onClick={() => setPreview((v) => !v)}>
+                    {preview ? '编辑' : '预览'}
+                  </Button>
+                ) : (
+                  <Badge tone="neutral">只读</Badge>
+                )}
+                {activeNote.id !== undefined && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={syncBusy}
+                    onClick={() => void syncNow(false)}
+                  >
+                    <CloudUploadIcon size={12} />
+                    {syncBusy ? '同步中…' : '同步到知识库'}
+                  </Button>
+                )}
+                {activeNote.id !== undefined && syncInfo?.syncStatus === 'conflict' && (
+                  <Button
+                    variant="dangerGhost"
+                    size="sm"
+                    disabled={syncBusy}
+                    onClick={() => void syncNow(true)}
+                    title="用本地内容覆盖远端页面"
+                  >
+                    强制覆盖
+                  </Button>
+                )}
+                {canWriteNotes && (
+                  <Button
+                    variant="link"
+                    size="sm"
+                    className="ml-auto text-ink-3 dark:text-ink-3-dark hover:text-red-500"
+                    onClick={() => void removeNote(activeNote)}
+                    title="删除笔记"
+                  >
+                    <Trash2Icon size={12} /> 删除
+                  </Button>
+                )}
+              </div>
+
+              {syncInfo?.error && (
+                <p className="mt-1 text-xs text-red-600 dark:text-red-400">{syncInfo.error}</p>
+              )}
+
+              {activeCard && activeCard.parts.length > 1 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {activeCard.parts.map((part, index) => (
+                    <button
+                      key={part.cid}
+                      type="button"
+                      onClick={() => openDetailNote(noteForPart(activeCard, part.cid)?.noteKey)}
+                      className={chipClass(activeNote.cid === part.cid)}
+                    >
+                      <span className="block max-w-[9.5rem] truncate">
+                        P{index + 1}
+                        {part.partTitle ? ` ${part.partTitle}` : ''}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {activeCard && activeCard.styles.length > 1 && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {activeCard.styles.map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() =>
+                        openDetailNote(noteForStyle(activeCard, st, activeNote.cid)?.noteKey)
+                      }
+                      className={chipClass(activeNote.style === st)}
+                    >
+                      {noteStyleLabel(st)}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {!canReadNotes ? (
+                <p className="mt-3 rounded-[10px] border border-line dark:border-line-dark p-3 text-xs text-ink-2 dark:text-ink-2-dark">
+                  目录不可用，正文暂不可读取。请在设置页重新授权后重试。
+                </p>
+              ) : preview ? (
+                <div className="mt-3 rounded-[10px] border border-line dark:border-line-dark p-3">
+                  <MarkdownPreview
+                    markdown={
+                      activeNote.blocks?.length
+                        ? stripBlocksFromContent(draft, activeNote.blocks)
+                        : draft
+                    }
+                    onSeek={seek}
+                  />
+                </div>
+              ) : (
+                <textarea
+                  value={draft}
+                  onChange={(e) => onDraftChange(e.target.value)}
+                  rows={20}
+                  spellCheck={false}
+                  readOnly={!canWriteNotes}
+                  className="mt-3 min-h-[360px] w-full resize-y rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-3 py-2 font-mono text-xs leading-relaxed text-ink dark:text-ink-dark placeholder:text-ink-3 dark:placeholder:text-ink-3-dark outline-none transition-colors duration-150 focus:border-brand-500 focus:ring-2 focus:ring-brand-ring dark:focus:ring-brand-ring-dark"
+                  placeholder={
+                    canWriteNotes ? '用 Markdown 记录你的笔记…' : '只读：允许写入后才能编辑'
+                  }
+                />
+              )}
+
+              {preview && canReadNotes && activeNote.blocks && activeNote.blocks.length > 0 && (
+                <VisualBlocks blocks={activeNote.blocks} onSeek={seek} />
+              )}
+
+              <p className="mt-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
+                {!canWriteNotes
+                  ? noteAccess?.mode === 'index-only'
+                    ? '只读（目录不可用）'
+                    : '只读（未绑定可写笔记目录）'
+                  : saving
+                    ? '保存中…'
+                    : draft !== savedDraft
+                      ? '编辑中…（停止输入 1 秒后自动保存）'
+                      : '已自动保存'}
+              </p>
+            </Card>
+          ) : (
+            /* 卡片列表：按视频聚合；标题搜索固定在笔记页顶部 */
+            <Card>
+              <SectionTitle
+                icon={<NotebookPenIcon />}
+                title={ctx ? '笔记' : '全部笔记'}
+                aside={undefined}
+              />
+
+              {!ctx && (
+                <p className="mb-2 text-xs text-ink-2 dark:text-ink-2-dark">
+                  当前不在 B站视频页：点击卡片阅读笔记，时间戳会在新标签打开对应视频。
+                </p>
+              )}
+
+              {noteNotice && (
+                <p className="mb-2 flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
                   <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
                   <span>{noteNotice}</span>
                 </p>
               )}
 
               {noteAccess && noteAccess.mode !== 'file' && (
-                <p className="text-[11px] text-ink-3 dark:text-ink-3-dark">
+                <p className="mb-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
                   {noteAccess.mode === 'dexie-preview'
                     ? '尚未绑定笔记目录：以下是 Dexie 存量预览（只读）。绑定目录后笔记会保存为 Markdown 文件。'
                     : '笔记目录当前不可用：只显示索引元数据，正文与写入均不可用。请到设置页重新授权。'}
                 </p>
               )}
 
-              {notes.length === 0 && (
-                <p className="text-xs text-ink-2 dark:text-ink-2-dark">
-                  当前视频还没有笔记。完成分析后点击「存为笔记」即可生成。
-                </p>
-              )}
-
-              {notes.length > 0 && (
-                <ul className="space-y-1">
-                  {notes.map((n) => (
-                    <li key={n.noteKey}>
-                      <div
-                        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors ${
-                          n.noteKey === activeNoteKey
-                            ? 'bg-brand-soft dark:bg-brand-soft-dark'
-                            : 'hover:bg-surface-2 dark:hover:bg-surface-2-dark'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            n.noteKey === activeNoteKey ? collapseNote() : void selectNote(n)
-                          }
-                          className="min-w-0 flex-1 text-left cursor-pointer"
-                        >
-                          <span className="block truncate">{n.title}</span>
-                          <span className="block text-xs text-ink-3 dark:text-ink-3-dark tnum">
-                            {new Date(n.updatedAt).toLocaleString('zh-CN')}
-                            {n.style ? ` · ${noteStyleLabel(n.style)}` : ''}
-                            {hasQaSection(n.contentMd) ? ' · 含追问' : ''}
-                          </span>
-                        </button>
-                        {(noteAccess?.canWrite ?? true) && (
-                          <button
-                            type="button"
-                            onClick={() => void removeNote(n)}
-                            className="shrink-0 text-ink-3 dark:text-ink-3-dark hover:text-red-500 dark:hover:text-red-400 transition-colors cursor-pointer"
-                            title="删除笔记"
-                          >
-                            <Trash2Icon size={12} />
-                          </button>
-                        )}
-                      </div>
-
-                      {n.noteKey === activeNoteKey && activeNote && (
-                        <div className="space-y-2 border-t border-line dark:border-line-dark px-2 pt-3 pb-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="flex-1 min-w-0 truncate text-xs font-medium">
-                              {activeNote.title}
-                            </p>
-                            <Badge tone={syncBadge(syncInfo, activeNote).tone}>
-                              {syncBadge(syncInfo, activeNote).text}
-                            </Badge>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Button
-                              variant="link"
-                              size="sm"
-                              onClick={() => setPreview((v) => !v)}
-                            >
-                              {preview ? '编辑' : '预览'}
-                            </Button>
-                            {activeNote.id !== undefined && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={syncBusy}
-                                onClick={() => void syncNow(false)}
-                              >
-                                <CloudUploadIcon size={12} />
-                                {syncBusy ? '同步中…' : '同步到知识库'}
-                              </Button>
-                            )}
-                            {activeNote.id !== undefined &&
-                              syncInfo?.syncStatus === 'conflict' && (
-                              <Button
-                                variant="dangerGhost"
-                                size="sm"
-                                disabled={syncBusy}
-                                onClick={() => void syncNow(true)}
-                                title="用本地内容覆盖远端页面"
-                              >
-                                强制覆盖
-                              </Button>
-                            )}
-                          </div>
-
-                          {noteConflict && (
-                            <div className="space-y-2 rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-2">
-                              <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
-                                <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
-                                <span>
-                                  笔记文件已被外部修改，当前草稿尚未保存。重新加载会以文件为准、
-                                  丢弃未保存的修改；覆盖会把外部版本存入 .history/。
-                                </span>
-                              </p>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Button
-                                  variant="primary"
-                                  size="sm"
-                                  disabled={saving}
-                                  onClick={() => void reloadFromFile()}
-                                >
-                                  重新加载文件
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  disabled={saving || !(noteAccess?.canWrite ?? true)}
-                                  onClick={() => void overwriteWithDraft()}
-                                >
-                                  {saving ? '覆盖中…' : '用我的版本覆盖'}
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-
-                          {indexStale && !noteConflict && (
-                            <div className="flex flex-wrap items-center gap-2 rounded-[10px] bg-surface-2 dark:bg-surface-2-dark px-3 py-2 text-xs text-ink-2 dark:text-ink-2-dark">
-                              <span className="flex-1">
-                                文件已被外部修改，索引仍是旧版本。可重新加载以同步。
-                              </span>
-                              <Button
-                                variant="link"
-                                size="sm"
-                                onClick={() => void reloadFromFile('已重新加载并同步索引')}
-                              >
-                                重新加载
-                              </Button>
-                            </div>
-                          )}
-
-                          {syncInfo?.error && (
-                            <p className="text-xs text-red-600 dark:text-red-400">
-                              {syncInfo.error}
-                            </p>
-                          )}
-
-                          {!(noteAccess?.canReadContent ?? true) ? (
-                            <p className="text-xs text-ink-2 dark:text-ink-2-dark">
-                              目录不可用，正文暂不可读取。请在设置页重新授权后重试。
-                            </p>
-                          ) : preview ? (
-                            <div className="max-h-80 overflow-y-auto rounded-[10px] border border-line dark:border-line-dark p-3">
-                              <MarkdownPreview
-                                markdown={
-                                  activeNote.blocks?.length
-                                    ? stripBlocksFromContent(draft, activeNote.blocks)
-                                    : draft
-                                }
-                                onSeek={seek}
-                              />
-                            </div>
-                          ) : (
-                            <textarea
-                              value={draft}
-                              onChange={(e) => onDraftChange(e.target.value)}
-                              rows={12}
-                              spellCheck={false}
-                              readOnly={!(noteAccess?.canWrite ?? true)}
-                              className="min-h-[160px] w-full resize-y rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-3 py-2 font-mono text-xs leading-relaxed text-ink dark:text-ink-dark placeholder:text-ink-3 dark:placeholder:text-ink-3-dark outline-none transition-colors duration-150 focus:border-brand-500 focus:ring-2 focus:ring-brand-ring dark:focus:ring-brand-ring-dark"
-                              placeholder={
-                                noteAccess?.canWrite ?? true
-                                  ? '用 Markdown 记录你的笔记…'
-                                  : '只读预览：绑定并授权笔记目录后才能编辑'
-                              }
-                            />
-                          )}
-
-                          {preview &&
-                            (noteAccess?.canReadContent ?? true) &&
-                            activeNote.blocks &&
-                            activeNote.blocks.length > 0 && (
-                              <VisualBlocks blocks={activeNote.blocks} onSeek={seek} />
-                            )}
-
-                          <p className="text-[11px] text-ink-3 dark:text-ink-3-dark">
-                            {!(noteAccess?.canWrite ?? true)
-                              ? '只读（未绑定可写目录）'
-                              : saving
-                                ? '保存中…'
-                                : draft !== savedDraft
-                                  ? '编辑中…（停止输入 1 秒后自动保存）'
-                                  : '已自动保存'}
-                          </p>
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </Card>
-        ) : (
-          <Card>
-            <SectionTitle icon={<NotebookPenIcon />} title="全部笔记" />
-            <p className="mb-3 text-xs text-ink-2 dark:text-ink-2-dark">
-              当前不在 B站视频页，以下为本机全部笔记（只读）；点击时间戳会在新标签打开对应视频。
-            </p>
-            {allNotes === null ? (
-              <p className="text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
-            ) : allNotes.length === 0 ? (
-              <p className="text-xs text-ink-2 dark:text-ink-2-dark">还没有笔记。</p>
-            ) : (
-              <ul className="space-y-1">
-                {allNotes.map((n) => (
-                  <li key={n.noteKey}>
+              <div className="space-y-2">
+                <div className="relative">
+                  <SearchIcon
+                    size={14}
+                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3 dark:text-ink-3-dark"
+                  />
+                  <Input
+                    value={noteQuery}
+                    onChange={(e) => setNoteQuery(e.target.value)}
+                    placeholder="搜索笔记标题"
+                    aria-label="搜索笔记标题"
+                    className="pl-8 pr-8"
+                  />
+                  {noteQuery && (
                     <button
                       type="button"
-                      onClick={() =>
-                        setAllNoteKey(allNoteKey === n.noteKey ? null : n.noteKey)
-                      }
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
+                      aria-label="清空搜索"
+                      onClick={() => setNoteQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-3 transition-colors hover:text-ink dark:text-ink-3-dark dark:hover:text-ink-dark cursor-pointer"
                     >
-                      <span className="min-w-0 flex-1 truncate">{n.title}</span>
-                      <span className="shrink-0 text-ink-3 dark:text-ink-3-dark tnum">
-                        {new Date(n.updatedAt).toLocaleDateString('zh-CN')}
-                        {n.style ? ` · ${noteStyleLabel(n.style)}` : ''}
+                      <XIcon size={14} />
+                    </button>
+                  )}
+                </div>
+
+                {/* 回收站（T11）与重新绑定（T12）入口预留：本 ticket 不实现功能 */}
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled
+                    title="回收站将在后续版本提供"
+                  >
+                    <Trash2Icon size={12} /> 回收站
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled
+                    title="重新绑定笔记目录将在后续版本提供"
+                  >
+                    <SettingsIcon size={12} /> 重新绑定
+                  </Button>
+                  <span className="ml-auto shrink-0 text-[11px] text-ink-3 dark:text-ink-3-dark tnum">
+                    {visibleCards.length} 个视频 / {noteTotal} 篇
+                  </span>
+                </div>
+              </div>
+
+              {noteSource === null ? (
+                <p className="mt-3 text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
+              ) : noteTotal === 0 ? (
+                <p className="mt-3 text-xs text-ink-2 dark:text-ink-2-dark">
+                  {ctx
+                    ? '当前视频还没有笔记。完成分析后点击「存为笔记」即可生成。'
+                    : '还没有笔记。'}
+                </p>
+              ) : visibleCards.length === 0 ? (
+                <p className="mt-3 text-xs text-ink-2 dark:text-ink-2-dark">
+                  没有匹配「{noteQuery.trim()}」的笔记。
+                </p>
+              ) : (
+                <div className="mt-3 space-y-2">
+                  {visibleCards.map((card) => (
+                    <button
+                      key={card.bvid}
+                      type="button"
+                      onClick={() => openDetailNote(card.notes[0]?.noteKey)}
+                      className="flex w-full items-start gap-3 rounded-[12px] border border-line dark:border-line-dark bg-card dark:bg-card-dark p-2.5 text-left transition-colors hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
+                    >
+                      <NoteCover url={card.coverUrl} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-medium">
+                          {card.title}
+                        </span>
+                        <span className="mt-0.5 block truncate text-xs text-ink-3 dark:text-ink-3-dark">
+                          {card.owner || '未知UP'} ·{' '}
+                          {card.styles.map((st) => noteStyleLabel(st)).join(' / ')} ·{' '}
+                          {card.noteCount} 篇笔记
+                        </span>
+                        <span className="mt-0.5 block text-[11px] text-ink-3 dark:text-ink-3-dark tnum">
+                          最近更新 {new Date(card.updatedAt).toLocaleString('zh-CN')}
+                        </span>
                       </span>
                     </button>
-                    {allNoteKey === n.noteKey &&
-                      (noteAccess?.canReadContent ?? true) && (
-                        <div className="border-t border-line dark:border-line-dark px-2 py-2">
-                          <div className="max-h-80 overflow-y-auto">
-                            <MarkdownPreview
-                              markdown={
-                                n.blocks?.length
-                                  ? stripBlocksFromContent(n.contentMd, n.blocks)
-                                  : n.contentMd
-                              }
-                              onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
-                            />
-                          </div>
-                          {n.blocks && n.blocks.length > 0 && (
-                            <VisualBlocks
-                              blocks={n.blocks}
-                              onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
-                            />
-                          )}
-                        </div>
-                      )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Card>
-        )}
+                  ))}
+                </div>
+              )}
+            </Card>
+          )}
         </div>
 
         {/* ================= 我的 Tab ================= */}

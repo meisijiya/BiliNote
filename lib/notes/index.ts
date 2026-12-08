@@ -7,5 +7,6 @@ export * from './contentHash';
 export * from './blocksSidecar';
 export * from './history';
 export * from './fileNoteStore';
+export * from './noteListView';
 export { noteStore, resolveNoteAccess, getActiveNoteStore } from './activeStore';
 export type { NoteAccess, NoteStoreMode } from './activeStore';
