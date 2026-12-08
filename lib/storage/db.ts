@@ -466,6 +466,10 @@ export async function deleteSummaryCache(bvid: string, cid?: number): Promise<vo
   await db.summaries.where('[bvid+cid]').equals([bvid, cid]).delete();
 }
 
+export async function getVideo(bvid: string): Promise<VideoRow | undefined> {
+  return db.videos.get(bvid);
+}
+
 export async function upsertVideo(video: Omit<VideoRow, 'firstSeenAt' | 'lastViewedAt'>): Promise<void> {
   const existing = await db.videos.get(video.bvid);
   await db.videos.put({

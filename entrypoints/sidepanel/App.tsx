@@ -39,6 +39,7 @@ import { formatTimestamp } from '../../lib/types';
 import {
   getCachedSummaryByStyle,
   getPrefs,
+  getVideo,
   setPrefs,
   type NotionMappingRow,
   type SubtitleSource,
@@ -670,12 +671,16 @@ export default function App() {
     patchAt(currentKey, (v) => ({ ...v, status: 'ready', progress: EMPTY_VIEW.progress }));
   };
 
-  /** 非视频页的笔记跳转：新标签打开 B站并按 ?t= 定位 */
-  const openAt = (bvid: string, seconds: number) => {
-    // 笔记只记录视频/分P 的 bvid+cid，没有课程 parts；只能按 bvid + 时间定位
-    void browser.tabs.create({
-      url: `https://www.bilibili.com/video/${bvid}?t=${Math.floor(seconds)}`,
-    });
+  /** 非视频页的笔记跳转：新标签打开 B站并按分P与 ?t= 定位 */
+  const openAt = (bvid: string, cid: number, seconds: number) => {
+    void (async () => {
+      const video = await getVideo(bvid).catch(() => undefined);
+      const idx = video?.parts.findIndex((part) => part.cid === cid) ?? -1;
+      const p = idx >= 0 ? idx + 1 : 1;
+      const t = Math.floor(seconds);
+      const url = `https://www.bilibili.com/video/${bvid}?${p > 1 ? `p=${p}&` : ''}t=${t}`;
+      void browser.tabs.create({ url });
+    })();
   };
 
   const seek = (seconds: number) => {
@@ -684,8 +689,8 @@ export default function App() {
       void browser.runtime.sendMessage({ type: 'seek', seconds, p: c.p }).catch(() => {});
       return;
     }
-    // 无视频的笔记详情：新标签打开该笔记对应的视频
-    if (activeNote) openAt(activeNote.bvid, seconds);
+    // 无视频的笔记详情：新标签打开该笔记对应的视频与分P位置
+    if (activeNote) openAt(activeNote.bvid, activeNote.cid, seconds);
   };
 
   const openOptions = () => void browser.runtime.openOptionsPage();
