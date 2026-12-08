@@ -11,6 +11,7 @@ export * from './fileNoteStore';
 export * from './pendingWrites';
 export * from './noteListView';
 export * from './trash';
+export * from './externalState';
 export { buildNoteIndexRow } from './noteIndexRow';
 export {
   noteStore,
