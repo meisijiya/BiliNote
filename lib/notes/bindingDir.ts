@@ -40,6 +40,8 @@ export interface BindingDirectoryHandle {
     name: string,
     options?: { create?: boolean },
   ): Promise<BindingDirectoryHandle>;
+  /** FSA 同一目录判定（可选；fake 与真实句柄都提供） */
+  isSameEntry?(other: unknown): Promise<boolean>;
 }
 
 /** 确保绑定目录下存在 BiliNote/ 子目录，返回该目录句柄 */
@@ -148,6 +150,34 @@ export async function saveBindingDir(
 /** 清除绑定目录（清空扩展数据 / 用户主动解绑）；笔记文件本身不受影响 */
 export async function clearBindingDir(): Promise<void> {
   await db.bindingDir.delete(BINDING_DIR_ROW_ID);
+}
+
+/**
+ * 更换绑定目录时的候选行：用户已选中新目录、但复制/校验尚未通过。
+ * 与正式绑定分开存放，offscreen 能读回新目录句柄而旧绑定保持不变；
+ * 失败时保留候选供「重试」，成功或取消后清除。
+ */
+export const BINDING_CANDIDATE_ROW_ID = 'pending-binding';
+
+export async function saveBindingCandidate(
+  handle: FileSystemDirectoryHandle,
+): Promise<BindingDirRow> {
+  const row: BindingDirRow = {
+    id: BINDING_CANDIDATE_ROW_ID,
+    name: handle.name,
+    handle,
+    boundAt: Date.now(),
+  };
+  await db.bindingDir.put(row);
+  return row;
+}
+
+export async function loadBindingCandidate(): Promise<BindingDirRow | null> {
+  return (await db.bindingDir.get(BINDING_CANDIDATE_ROW_ID)) ?? null;
+}
+
+export async function clearBindingCandidate(): Promise<void> {
+  await db.bindingDir.delete(BINDING_CANDIDATE_ROW_ID);
 }
 
 /** 读取已保存的 handle 并判定当前状态 */

@@ -15,6 +15,7 @@ import type {
   TrashNoteResult,
   TrashRestoreResult,
 } from './fileService';
+import type { ChangeBindingReport } from './bindingCopy';
 import type { FileServiceRequest } from './fileProtocol';
 
 type SendFileRequest = <T>(request: FileServiceRequest) => Promise<T>;
@@ -76,6 +77,10 @@ export function createBackgroundFileService(
 
     cleanupTrash(options: { before: number }): Promise<TrashCleanupResult> {
       return send<TrashCleanupResult>({ op: 'cleanupTrash', before: options.before });
+    },
+
+    changeBindingDirectory(): Promise<ChangeBindingReport> {
+      return send<ChangeBindingReport>({ op: 'changeBindingDirectory' });
     },
 
     async whenIdle(): Promise<void> {
