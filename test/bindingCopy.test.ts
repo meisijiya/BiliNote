@@ -123,6 +123,15 @@ describe('changeBindingDirectory 递归复制整棵树', () => {
       total: 6,
       failed: 0,
     });
+
+    // 旧目录原样保留：文件、历史与回收站都没有被删除或改写
+    expect(source.files.size).toBe(1);
+    expect(await textAt(source, ['根笔记.md'])).toBe('根正文');
+    expect(source.children.has('.history')).toBe(true);
+    expect(source.children.has('.trash')).toBe(true);
+    expect(
+      await textAt(source, ['.history', 'BV1xx-11-standard', '1700000000000-1.md']),
+    ).toBe('旧正文');
   });
 
   it('源目录为空树也成功切换，不创建空的 .history/.trash', async () => {

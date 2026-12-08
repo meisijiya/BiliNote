@@ -124,7 +124,9 @@ export default function NotesDirSection() {
   }, [refresh]);
 
   useEffect(() => {
-    void loadBindingCandidate().then((row) => setCandidateName(row?.name ?? null));
+    void loadBindingCandidate()
+      .then((row) => setCandidateName(row?.name ?? null))
+      .catch(() => {});
   }, []);
 
   // offscreen 复制进度：只更新数字，不参与切换判定
@@ -202,6 +204,13 @@ export default function NotesDirSection() {
         : 'unconfigured';
 
       if (current && currentState === 'granted') {
+        if (
+          typeof current.handle.isSameEntry === 'function' &&
+          (await current.handle.isSameEntry(handle))
+        ) {
+          setMessage({ kind: 'err', text: '新目录与当前绑定目录相同，无需更换。' });
+          return;
+        }
         // 更换目录：新目录先作为候选保存，复制校验通过后才替换正式绑定
         await saveBindingCandidate(handle);
         setCandidateName(handle.name);
