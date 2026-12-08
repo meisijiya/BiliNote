@@ -4,8 +4,11 @@
  * - 写入/删除经同一个串行队列（FIFO，一次一个 op），不交错、不产生半写文件；
  * - 读取与列目录直连目录句柄，不进队列；
  * - `saveNoteFile` 是复合队列 op：一次排队完成「读当前文件 → 校验 rev+contentHash
- *   → 合并 frontmatter → 写 blocks sidecar → 写主文件」，避免 readText+writeText
- *   拼接出的交错窗口（另一个写者可在两步之间提交）；
+ *   → 把被替换的旧版本写入 `.history/` → 合并 frontmatter → 写 blocks sidecar
+ *   → 写主文件」，避免 readText+writeText 拼接出的交错窗口（另一个写者可在两步之间提交）；
+ * - 历史快照与正文提交在同一个 op 内：历史**先**写，历史写失败则整个保存失败、
+ *   正文文件保持原样（不会出现「正文已提交但历史静默丢失」）；历史清理（保留最近
+ *   10 版）是尽力而为，清理失败不会让已成功的保存失败；
  * - 目录句柄由注入的 provider 提供（真实环境来自 Dexie `bindingDir` 表），
  *   权限/目录不可用时 provider 抛 FileServiceError，写入失败关闭；
  * - 所有路径都相对笔记目录（绑定目录下的 BiliNote/），不接受绝对路径或 `..`。
@@ -19,6 +22,12 @@ import {
   serializeBlocksSidecar,
 } from './blocksSidecar';
 import { computeContentHash } from './contentHash';
+import {
+  historyBlocksName,
+  historyDirectoryPath,
+  historySnapshotPaths,
+  planHistoryPrune,
+} from './history';
 import {
   createNoteFile,
   parseNoteFile,
@@ -219,7 +228,7 @@ export interface SaveNoteFileInput {
   expectedRev?: number;
   /** 期望的当前 contentHash（与 rev 一起构成完整 CAS） */
   expectedContentHash?: string;
-  /** 冲突时用我的版本覆盖（旧文件进历史由后续 ticket 负责） */
+  /** 冲突时用我的版本覆盖：被替换的旧文件先写入 `.history/`，再提交新内容 */
   force?: boolean;
 }
 
@@ -335,21 +344,92 @@ async function removeAt(
   await directory.removeEntry(name, { recursive });
 }
 
-/** 读取 sidecar；不存在返回 undefined；存在但无法解析时报错（避免静默丢块） */
-async function readBlocksAt(
-  root: NotesDirectoryHandle,
-  segments: readonly string[],
-): Promise<VisualBlock[] | undefined> {
-  const text = await readOptionalTextAt(root, segments);
-  if (text === undefined) return undefined;
+/** 解析 sidecar 正文；无法解析时报错（避免静默丢块） */
+function parseBlocksText(text: string, label: string): VisualBlock[] {
   const blocks = parseBlocksSidecar(text);
   if (blocks === undefined) {
-    throw new FileServiceError(
-      'io',
-      `可视化块 sidecar 无法解析：${pathLabel(segments)}`,
-    );
+    throw new FileServiceError('io', `可视化块 sidecar 无法解析：${label}`);
   }
   return blocks;
+}
+
+/** 主文件与 sidecar 的内容是否等价（空数组与缺失等价） */
+function blocksChanged(
+  before: VisualBlock[] | undefined,
+  after: readonly VisualBlock[] | undefined,
+): boolean {
+  const beforeJson = before && before.length > 0 ? JSON.stringify(before) : 'null';
+  const afterJson = after && after.length > 0 ? JSON.stringify(after) : 'null';
+  return beforeJson !== afterJson;
+}
+
+/** 列出目录的直接子项文件名（历史清理用；不支持遍历时报错） */
+async function listChildNames(
+  root: NotesDirectoryHandle,
+  segments: readonly string[],
+): Promise<string[]> {
+  let directory = root;
+  for (const segment of segments) {
+    directory = await directory.getDirectoryHandle(segment);
+  }
+  if (!directory.values) {
+    throw new FileServiceError('unsupported', '当前目录句柄不支持遍历，无法清理笔记历史版本');
+  }
+  const names: string[] = [];
+  for await (const child of directory.values()) {
+    if (child.kind !== 'directory') names.push(child.name);
+  }
+  return names;
+}
+
+/**
+ * 保留策略（尽力而为）：删掉超出最近 10 版的旧快照及其 sidecar。
+ * 清理失败只意味着多留几版历史，不影响本次保存已经成立的事实。
+ */
+async function pruneHistory(root: NotesDirectoryHandle, noteKey: string): Promise<void> {
+  const dirPath = historyDirectoryPath(noteKey);
+  try {
+    const names = await listChildNames(root, dirPath);
+    for (const name of planHistoryPrune(names)) {
+      await removeAt(root, [...dirPath, name], false).catch(() => {});
+      await removeAt(root, [...dirPath, historyBlocksName(name)], false).catch(() => {});
+    }
+  } catch {
+    // 尽力而为：目录不可遍历 / 读取失败都不阻断保存
+  }
+}
+
+/**
+ * 把即将被替换的旧版本原文写入 `.history/`，再清理超出保留数的旧快照。
+ *
+ * 失败语义：快照写失败直接抛 FileServiceError，调用方在提交新正文**之前**中止，
+ * 因此正文文件仍是旧版本——不会出现「正文写成功但历史静默丢失」，
+ * 也不需要回滚已提交的正文。
+ */
+async function archiveReplacedVersion(
+  root: NotesDirectoryHandle,
+  meta: NoteFrontmatterMeta,
+  text: string,
+  blocksText: string | undefined,
+): Promise<void> {
+  const snapshot = historySnapshotPaths(
+    meta.noteKey,
+    meta.updatedAt > 0 ? meta.updatedAt : Date.now(),
+    meta.rev,
+  );
+  try {
+    // 旧版本原文整体保存（含旧 frontmatter 的 rev/contentHash）
+    await writeTextAt(root, snapshot.path, text);
+    if (blocksText !== undefined) {
+      await writeTextAt(root, snapshot.blocksPath, blocksText);
+    }
+  } catch (error) {
+    throw new FileServiceError(
+      'io',
+      `写入笔记版本历史失败，本次保存已取消（正文未改动）：${pathLabel(snapshot.path)}（${errorText(error)}）`,
+    );
+  }
+  await pruneHistory(root, meta.noteKey);
 }
 
 function isNotFound(error: unknown): boolean {
@@ -457,9 +537,14 @@ export function createFileService(provider: NotesDirectoryProvider): FileService
 
           // 文件完整性：frontmatter 的 contentHash 必须与正文/blocks 重新计算的结果一致。
           // 外部编辑器改了正文但没更新 hash 时，这里能发现「看似 rev 未变」的冲突。
-          const currentBlocks = currentDoc
-            ? await readBlocksAt(root, blocksSegments)
+          // sidecar 原文保留给历史快照（写新内容前整体存档）。
+          const currentBlocksText = currentDoc
+            ? await readOptionalTextAt(root, blocksSegments)
             : undefined;
+          const currentBlocks =
+            currentBlocksText === undefined
+              ? undefined
+              : parseBlocksText(currentBlocksText, pathLabel(blocksSegments));
           const currentHash =
             currentMeta && currentDoc
               ? computeContentHash({
@@ -500,6 +585,18 @@ export function createFileService(provider: NotesDirectoryProvider): FileService
           const doc = currentDoc
             ? updateNoteMeta({ entries: currentDoc.entries, body }, meta)
             : createNoteFile(meta, body);
+
+          // 正文或 blocks 变化时，被替换的旧版本先整体进 `.history/`，再提交新内容。
+          // 历史写失败 → 抛错且不提交（正文仍是旧版本），不会静默丢版本。
+          if (currentDoc && currentMeta && currentText !== undefined) {
+            const bodyChanged =
+              input.content !== undefined && input.content !== currentDoc.body;
+            const blocksDiffer =
+              input.blocks !== undefined && blocksChanged(currentBlocks, input.blocks);
+            if (bodyChanged || blocksDiffer) {
+              await archiveReplacedVersion(root, currentMeta, currentText, currentBlocksText);
+            }
+          }
 
           // sidecar 先写、主文件最后提交：正文/版本/hash 以主文件为准。
           // 主文件写失败时 sidecar 可能已更新，但下次保存会按主文件的 hash 重新覆盖。

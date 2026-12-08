@@ -61,6 +61,11 @@ export interface NoteMeta {
   contentHash?: string;
   /** 主笔记文件相对笔记目录的路径段 */
   filePath?: string[];
+  /**
+   * 文件化实现专用：索引里的 rev/contentHash 落后于文件实际内容
+   * （外部编辑器/其他写入改过文件）。UI 据此提示「重新加载文件」。
+   */
+  indexStale?: boolean;
 }
 
 /** 完整笔记：元数据 + 正文 + 可选可视化块 */
@@ -104,7 +109,7 @@ export interface NoteSaveOptions {
   expectedRev?: number;
   /** 提供时做内容 CAS：文件 contentHash 不一致则抛冲突错误 */
   expectedContentHash?: string;
-  /** 冲突时用当前版本覆盖（旧文件进历史由后续 ticket 负责） */
+  /** 冲突时用当前版本覆盖：被替换的旧文件先写入 `.history/`，再提交新内容 */
   force?: boolean;
 }
 
@@ -117,6 +122,11 @@ export interface NoteStore {
   /** 列表，按 updatedAt 倒序（最近更新在前） */
   list(query?: NoteListQuery): Promise<NoteRecord[]>;
   get(ref: NoteRef): Promise<NoteRecord | undefined>;
+  /**
+   * 以文件为准重新加载一篇笔记并同步索引（冲突对话框的「重新加载文件」，
+   * 以及打开时发现索引落后时的纠正动作）。Dexie 实现等价于 get。
+   */
+  reload(ref: NoteRef): Promise<NoteRecord | undefined>;
   create(input: CreateNoteInput): Promise<NoteRecord>;
   /** 保存补丁：内容变化时写笔记版本；返回写入后的最新记录 */
   save(ref: NoteRef, patch: NotePatch, options?: NoteSaveOptions): Promise<NoteRecord>;
