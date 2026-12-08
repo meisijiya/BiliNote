@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('wxt/browser', async () => (await import('./mockBrowser')).createBrowserMock());
 
 import { browser } from 'wxt/browser';
-import type { NoteRow, NoteVersionRow } from '../lib/storage/db';
+import type { NoteRow } from '../lib/storage/db';
 import { db } from '../lib/storage/db';
 import {
   buildExportPayload,
@@ -34,7 +34,6 @@ const emptyTables: ExportSourceTables = {
   subtitles: [],
   summaries: [],
   notes: [],
-  noteVersions: [],
   notionMappings: [],
   chatSessions: [],
   chatTopics: [],
@@ -49,7 +48,7 @@ beforeEach(async () => {
 });
 
 describe('JSON 导出', () => {
-  it('剔除笔记正文、可视化块与历史版本正文，只保留元数据', () => {
+  it('剔除笔记正文与可视化块，只保留元数据', () => {
     const note: NoteRow = {
       id: 1,
       bvid: 'BV1a',
@@ -65,15 +64,8 @@ describe('JSON 导出', () => {
       createdAt: 1_000,
       updatedAt: 2_000,
     };
-    const version: NoteVersionRow = {
-      id: 7,
-      noteId: 1,
-      contentMd: '不该导出的旧正文',
-      createdAt: 1_500,
-    };
-
     const payload = buildExportPayload(
-      { ...emptyTables, notes: [note], noteVersions: [version] },
+      { ...emptyTables, notes: [note] },
       { contentScale: 13 } as UiPrefs,
       new Date('2026-01-02T03:04:05.000Z'),
     );
@@ -92,10 +84,6 @@ describe('JSON 导出', () => {
       rev: 3,
       updatedAt: 2_000,
     });
-
-    const exportedVersion = payload.tables.noteVersions[0]!;
-    expect(exportedVersion).not.toHaveProperty('contentMd');
-    expect(exportedVersion).toMatchObject({ id: 7, noteId: 1, createdAt: 1_500 });
 
     // 绑定目录 handle 不可序列化，也绝不进入导出
     expect(payload.tables).not.toHaveProperty('bindingDir');

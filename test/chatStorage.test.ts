@@ -42,11 +42,11 @@ describe('chatSessions', () => {
     expect(await db.chatSessions.count()).toBe(1);
   });
 
-  it('updateSession：targetNoteId / autoRecord', async () => {
+  it('updateSession：targetNoteKey / autoRecord', async () => {
     const s = await getOrCreateSession('BV1a', 100);
-    await updateSession(s.id, { targetNoteId: 7, autoRecord: false });
+    await updateSession(s.id, { targetNoteKey: 'BV1a-100-standard', autoRecord: false });
     const next = await getSessionByVideo('BV1a', 100);
-    expect(next?.targetNoteId).toBe(7);
+    expect(next?.targetNoteKey).toBe('BV1a-100-standard');
     expect(next?.autoRecord).toBe(false);
   });
 });

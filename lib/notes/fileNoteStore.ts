@@ -194,7 +194,6 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
     },
 
     async get(ref: NoteRef): Promise<NoteRecord | undefined> {
-      if (typeof ref === 'number') return undefined;
       const row = await index.get(ref);
       if (!row) return undefined;
       try {
@@ -210,7 +209,6 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
      * 或打开时发现索引落后，都走这里。文件里 noteKey 变了（外部改键）时搬移索引行。
      */
     async reload(ref: NoteRef): Promise<NoteRecord | undefined> {
-      if (typeof ref === 'number') return undefined;
       const row = await index.get(ref);
       if (!row) return undefined;
       let loaded: LoadedNoteFile;
@@ -297,7 +295,6 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
       patch: NotePatch,
       options: NoteSaveOptions = {},
     ): Promise<NoteRecord> {
-      if (typeof ref === 'number') throw new Error('文件化笔记只接受 noteKey');
       const row = await index.get(ref);
       if (!row) throw new Error(`笔记不存在：${ref}`);
 
@@ -340,7 +337,6 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
     },
 
     async remove(ref: NoteRef): Promise<void> {
-      if (typeof ref === 'number') throw new Error('文件化笔记只接受 noteKey');
       const row = await index.get(ref);
       if (!row) return;
       // 整组（正文 + sidecar + 历史）移入回收站；移动失败时索引保持不动

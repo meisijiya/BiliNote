@@ -33,9 +33,7 @@ export interface ChatSession {
   id: string;
   bvid: string;
   cid: number;
-  /** 当前 cid 的目标课程笔记（首个问答写入时确定）；T16 收缩，迁移后以 noteKey 为准 */
-  targetNoteId?: number;
-  /** 目标笔记的 noteKey（T8 迁移写入）；笔记已不存在时两个字段都为空（无目标） */
+  /** 当前 cid 的目标课程笔记（首个问答写入时确定，身份是 noteKey） */
   targetNoteKey?: string;
   /** Session 级自动记录开关（叠加全局 prefs.chatAutoRecord） */
   autoRecord: boolean;

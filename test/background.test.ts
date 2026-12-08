@@ -23,9 +23,6 @@ const control = vi.hoisted(() => ({
   transcribeImpl: null as null | ((params: Record<string, unknown>) => Promise<Record<string, unknown>>),
   transcribeCalls: [] as Record<string, unknown>[],
   saveSummaryImpl: null as null | ((row: Record<string, unknown>) => Promise<void>),
-  saveNoteCASImpl: null as
-    | null
-    | ((id: number, patch: { contentMd?: string }, rev: number) => Promise<unknown>),
   activeConnectorProfile: null as null | Record<string, unknown>,
   /** 测试注入的聊天笔记 store（fixture 在 beforeEach 设置） */
   getNoteStore: null as null | (() => unknown),
@@ -35,8 +32,8 @@ const control = vi.hoisted(() => ({
   conflictAtSaveCall: 0,
   saveNoteFileCalls: 0,
   sentMessages: [] as Record<string, unknown>[],
-  syncNoteToTarget: null as null | ((ref: number | string) => Promise<Record<string, unknown>>),
-  syncCalls: [] as (number | string)[],
+  syncNoteToTarget: null as null | ((noteKey: string) => Promise<Record<string, unknown>>),
+  syncCalls: [] as string[],
 }));
 
 const bg = vi.hoisted(() => {
@@ -167,9 +164,9 @@ vi.mock('../lib/connectors', () => ({
   getTargetSyncRow: async () => null,
   listConnectorProfiles: async () => [],
   getActiveConnectorProfileId: async () => null,
-  syncNoteToTarget: async (ref: number | string) => {
-    control.syncCalls.push(ref);
-    return control.syncNoteToTarget!(ref);
+  syncNoteToTarget: async (noteKey: string) => {
+    control.syncCalls.push(noteKey);
+    return control.syncNoteToTarget!(noteKey);
   },
 }));
 
@@ -181,14 +178,6 @@ vi.mock('../lib/storage', async (importOriginal) => {
       control.saveSummaryImpl
         ? control.saveSummaryImpl(row as Record<string, unknown>)
         : orig.saveSummary(row),
-    saveNoteCAS: (
-      id: number,
-      patch: Parameters<typeof orig.saveNoteCAS>[1],
-      expectedRev: number,
-    ) =>
-      control.saveNoteCASImpl
-        ? control.saveNoteCASImpl(id, patch, expectedRev)
-        : orig.saveNoteCAS(id, patch, expectedRev),
   };
 });
 
@@ -196,12 +185,9 @@ vi.mock('../lib/storage', async (importOriginal) => {
 
 import backgroundMain from '../entrypoints/background';
 import {
-  NoteRevConflict,
   addProfile,
-  createNote,
   db,
   getCachedSummary,
-  getNote,
   getNotionMapping,
   saveSttConfig,
   setPrefs,
@@ -409,7 +395,6 @@ beforeEach(async () => {
     db.subtitles.clear(),
     db.summaries.clear(),
     db.notes.clear(),
-    db.noteVersions.clear(),
     db.notionMappings.clear(),
     db.chatSessions.clear(),
     db.chatTopics.clear(),
@@ -433,7 +418,6 @@ beforeEach(async () => {
   control.audioDownload = null;
   control.transcribeImpl = null;
   control.saveSummaryImpl = null;
-  control.saveNoteCASImpl = null;
   control.activeConnectorProfile = null;
   control.syncNoteToTarget = null;
   control.playbackTime = 42;
@@ -1147,7 +1131,7 @@ describe('聊天读写笔记文件与 pending 队列', () => {
     // 目录恢复授权 → noteSaved 触发补写
     control.fileMode = 'granted';
     const resp = await new Promise((resolve) => {
-      for (const fn of bg.messageListeners) fn({ type: 'noteSaved', noteId: 0 }, {}, resolve);
+      for (const fn of bg.messageListeners) fn({ type: 'noteSaved', noteKey: 'BV1chat-55-standard' }, {}, resolve);
     });
     expect(resp).toMatchObject({ ok: true });
     await vi.waitFor(async () => {
@@ -1163,17 +1147,15 @@ describe('聊天读写笔记文件与 pending 队列', () => {
 
 describe('SW 启动：syncing 归位 pending，不自动重放（外部同步默认手动）', () => {
   it('stale syncing → pending；pending/error/synced 不动；不发起任何同步', async () => {
-    const mk = (title: string) =>
-      createNote({ bvid: 'BV1r', cid: 1, title, contentMd: '# x' });
-    const nA = await mk('A（syncing 卡死）');
-    const nB = await mk('B（pending）');
-    const nC = await mk('C（error）');
-    const nD = await mk('D（synced）');
+    const keyA = 'BV1r-1-standard';
+    const keyB = 'BV1r-2-standard';
+    const keyC = 'BV1r-3-standard';
+    const keyD = 'BV1r-4-standard';
     const base = { lastSyncedAt: 0, notionLastEditedTime: '' };
-    await db.notionMappings.add({ noteId: nA.id!, ...base, syncStatus: 'syncing' });
-    await db.notionMappings.add({ noteId: nB.id!, ...base, syncStatus: 'pending' });
-    await db.notionMappings.add({ noteId: nC.id!, ...base, syncStatus: 'error', error: 'x' });
-    await db.notionMappings.add({ noteId: nD.id!, ...base, syncStatus: 'synced' });
+    await db.notionMappings.add({ noteKey: keyA, ...base, syncStatus: 'syncing' });
+    await db.notionMappings.add({ noteKey: keyB, ...base, syncStatus: 'pending' });
+    await db.notionMappings.add({ noteKey: keyC, ...base, syncStatus: 'error', error: 'x' });
+    await db.notionMappings.add({ noteKey: keyD, ...base, syncStatus: 'synced' });
 
     control.activeConnectorProfile = {
       id: 'notion-prof',
@@ -1195,13 +1177,13 @@ describe('SW 启动：syncing 归位 pending，不自动重放（外部同步默
 
     await vi.waitFor(
       async () => {
-        expect((await getNotionMapping(nA.id!))?.syncStatus).toBe('pending');
+        expect((await getNotionMapping(keyA))?.syncStatus).toBe('pending');
       },
       { timeout: 4000, interval: 10 },
     );
-    expect((await getNotionMapping(nB.id!))?.syncStatus).toBe('pending');
-    expect((await getNotionMapping(nC.id!))?.syncStatus).toBe('error');
-    expect((await getNotionMapping(nD.id!))?.syncStatus).toBe('synced');
+    expect((await getNotionMapping(keyB))?.syncStatus).toBe('pending');
+    expect((await getNotionMapping(keyC))?.syncStatus).toBe('error');
+    expect((await getNotionMapping(keyD))?.syncStatus).toBe('synced');
     // 不重放：pending/error 不会在重启后自动入队
     expect(control.syncCalls).toEqual([]);
   });

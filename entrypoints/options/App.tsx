@@ -443,13 +443,12 @@ export default function App() {
   const onExport = async () => {
     setDataBusy(true);
     try {
-      const [videos, subtitles, summaries, notes, noteVersions, notionMappings, chatSessions, chatTopics, chatTurns, connectorSync, studyEvents, prefs] =
+      const [videos, subtitles, summaries, notes, notionMappings, chatSessions, chatTopics, chatTurns, connectorSync, studyEvents, prefs] =
         await Promise.all([
           db.videos.toArray(),
           db.subtitles.toArray(),
           db.summaries.toArray(),
           db.notes.toArray(),
-          db.noteVersions.toArray(),
           db.notionMappings.toArray(),
           db.chatSessions.toArray(),
           db.chatTopics.toArray(),
@@ -460,7 +459,7 @@ export default function App() {
         ]);
       // 笔记正文在笔记目录的 Markdown 文件里：导出只带元数据，避免产生第二份正文
       const payload = buildExportPayload(
-        { videos, subtitles, summaries, notes, noteVersions, notionMappings, chatSessions, chatTopics, chatTurns, connectorSync, studyEvents },
+        { videos, subtitles, summaries, notes, notionMappings, chatSessions, chatTopics, chatTurns, connectorSync, studyEvents },
         prefs,
       );
       const blob = new Blob([JSON.stringify(payload, null, 2)], {

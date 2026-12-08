@@ -1,13 +1,12 @@
 export * from './types';
 export * from './noteKey';
-export * from './dexieNoteStore';
 export * from './frontmatter';
 export * from './safeSegment';
 export * from './contentHash';
 export * from './blocksSidecar';
 export * from './history';
+export * from './legacyPreview';
 export * from './migrate';
-export * from './migrateReferences';
 export * from './fileNoteStore';
 export * from './pendingWrites';
 export * from './noteListView';
@@ -19,7 +18,6 @@ export { buildNoteIndexRow } from './noteIndexRow';
 export {
   noteStore,
   resolveNoteAccess,
-  getActiveNoteStore,
   listTrashEntries,
   restoreTrashEntry,
   purgeTrashEntry,

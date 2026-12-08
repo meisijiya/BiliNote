@@ -70,10 +70,6 @@ export default function NoteMigrationPanel({
         const nextReport = await migrateNotes(
           {
             notes: db.notes,
-            noteVersions: db.noteVersions,
-            chatSessions: db.chatSessions,
-            notionMappings: db.notionMappings,
-            connectorSync: db.connectorSync,
             index: db.noteIndex,
             files: createPanelFileService(),
           },

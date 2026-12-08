@@ -2,15 +2,15 @@
  * 当前笔记访问模式与 NoteStore 解析。
  *
  * - 已授权绑定目录 → 文件化 NoteStore（正文/写入都以文件为准）；
- * - 未配置目录 → Dexie 存量只读预览（迁移源，T14 迁移完成后收尾）；
+ * - 未配置目录 → Dexie 存量只读迁移预览（仅此一处读 notes 表，写入一律拒绝）；
  * - 已绑定但非已授权 / 目录不可用 → 只展示 noteIndex 元数据，不展示正文、不写入。
  *
  * 调用方只依赖返回的 NoteStore 与 NoteAccess，不感知存储细节。
  */
 import { db } from '../storage/db';
 import { loadBindingDir, resolveBindingState, type BindingStatus } from './bindingDir';
-import { noteStore as dexieNoteStore } from './defaultStore';
 import { createFileNoteStore } from './fileNoteStore';
+import { listLegacyPreviewNotes } from './legacyPreview';
 import { createPanelFileService } from './panelFileService';
 import {
   applyExternalIndex,
@@ -208,29 +208,41 @@ export function externalNoteHistory(noteKey: string): Promise<NoteHistoryVersion
   return listNoteHistoryVersions(panelFileService(), noteKey);
 }
 
-export async function getActiveNoteStore(): Promise<NoteStore> {
+const PREVIEW_READ_ONLY = '笔记目录未绑定：当前只能只读预览 Dexie 存量笔记，请先在设置页选择笔记目录';
+
+async function assertWritable(): Promise<void> {
   const access = await resolveNoteAccess();
-  return access.mode === 'dexie-preview' ? dexieNoteStore : fileBackedNoteStore();
+  if (!access.canWrite) throw new Error(PREVIEW_READ_ONLY);
 }
 
-/** 领域端口门面：每次操作按当前访问模式转发；调用方（App/组件）只 import 它 */
+/** 领域端口门面：读取按访问模式转发，写入只允许文件模式；调用方只 import 它 */
 export const noteStore: NoteStore = {
   async list(query) {
-    return (await getActiveNoteStore()).list(query);
+    const access = await resolveNoteAccess();
+    return access.mode === 'dexie-preview'
+      ? listLegacyPreviewNotes(query ?? {})
+      : fileBackedNoteStore().list(query);
   },
   async get(ref) {
-    return (await getActiveNoteStore()).get(ref);
+    const access = await resolveNoteAccess();
+    if (access.mode !== 'dexie-preview') return fileBackedNoteStore().get(ref);
+    return (await listLegacyPreviewNotes({ noteKey: ref }))[0];
   },
   async reload(ref) {
-    return (await getActiveNoteStore()).reload(ref);
+    const access = await resolveNoteAccess();
+    if (access.mode !== 'dexie-preview') return fileBackedNoteStore().reload(ref);
+    return (await listLegacyPreviewNotes({ noteKey: ref }))[0];
   },
   async create(input) {
-    return (await getActiveNoteStore()).create(input);
+    await assertWritable();
+    return fileBackedNoteStore().create(input);
   },
   async save(ref, patch, options) {
-    return (await getActiveNoteStore()).save(ref, patch, options);
+    await assertWritable();
+    return fileBackedNoteStore().save(ref, patch, options);
   },
   async remove(ref) {
-    return (await getActiveNoteStore()).remove(ref);
+    await assertWritable();
+    return fileBackedNoteStore().remove(ref);
   },
 };

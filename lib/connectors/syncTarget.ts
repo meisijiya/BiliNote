@@ -8,24 +8,20 @@
  * - 其他连接器：调 connector.upsertCourseNote，映射写 dexie connectorSync 表；
  *   不做冲突检测（last-write-wins，§2.1）。
  *
- * 映射以 noteKey 定位（旧数字 noteId 关联保留，迁移见 T8）；映射行记录上次成功
+ * 映射以 noteKey 定位（文件身份）；映射行记录上次成功
  * 同步的 contentHash —— 手动同步时 hash 相同且非 force 直接按「已同步」返回，
  * 不调用连接器。Notion 的远端冲突检测只在实际推送时进行，不与文件冲突混用。
  */
 import {
   db,
   getConnectorSync,
-  getNote,
   getNotionMapping,
-  markNoteSynced,
   saveConnectorSync,
   type ConnectorSyncRow,
   type NotionMappingRow,
   type NotionSyncStatus,
-  type SyncRef,
 } from '../storage';
 import { getBackgroundNoteStore } from '../notes/backgroundStore';
-import { makeNoteKey } from '../notes/noteKey';
 import type { NoteStore } from '../notes/types';
 import { syncMarkdown } from '../summarize/markdown';
 import { buildConnector, getActiveConnectorProfile } from './registry';
@@ -34,8 +30,7 @@ import type { ConnectorDeps } from './types';
 
 /** 统一同步结果行（侧边栏徽章 / 消息响应共用；notionLastEditedTime 仅 notion 有值） */
 export interface TargetSyncRow {
-  noteKey?: string;
-  noteId?: number;
+  noteKey: string;
   connectorId: string;
   lastSyncedAt: number;
   notionLastEditedTime: string;
@@ -65,18 +60,9 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** 旧数字行号 → noteKey；文件化笔记直接按 noteKey 读取 */
-async function resolveNoteKey(ref: SyncRef): Promise<string> {
-  if (typeof ref === 'string') return ref;
-  const row = await getNote(ref);
-  if (!row) throw new Error('笔记不存在或已被删除');
-  return makeNoteKey({ bvid: row.bvid, cid: row.cid, style: row.style });
-}
-
 function notionRow(m: NotionMappingRow, connectorId: string, skipped?: boolean): TargetSyncRow {
   return {
-    ...(m.noteKey !== undefined ? { noteKey: m.noteKey } : {}),
-    ...(m.noteId !== undefined ? { noteId: m.noteId } : {}),
+    noteKey: m.noteKey,
     connectorId,
     lastSyncedAt: m.lastSyncedAt,
     notionLastEditedTime: m.notionLastEditedTime,
@@ -88,8 +74,7 @@ function notionRow(m: NotionMappingRow, connectorId: string, skipped?: boolean):
 
 function connectorRow(row: ConnectorSyncRow, connectorId: string, skipped?: boolean): TargetSyncRow {
   return {
-    ...(row.noteKey !== undefined ? { noteKey: row.noteKey } : {}),
-    ...(row.noteId !== undefined ? { noteId: row.noteId } : {}),
+    noteKey: row.noteKey,
     connectorId,
     lastSyncedAt: row.lastSyncedAt,
     notionLastEditedTime: '',
@@ -117,7 +102,7 @@ function unchanged(
  * 与 syncNoteToNotion 一致）；笔记文件读不到 / 未配置连接时抛错。
  */
 export async function syncNoteToTarget(
-  ref: SyncRef,
+  noteKey: string,
   opts?: { force?: boolean; deps?: SyncTargetDeps },
 ): Promise<TargetSyncRow> {
   const profile = await getActiveConnectorProfile();
@@ -127,7 +112,6 @@ export async function syncNoteToTarget(
     );
   }
 
-  const noteKey = await resolveNoteKey(ref);
   const store = opts?.deps?.noteStore ?? getBackgroundNoteStore();
   // 读取失败直接抛出（不兜底 Dexie）：同步的永远是磁盘上的最新正文
   const note = await store.get(noteKey);
@@ -193,7 +177,6 @@ export async function syncNoteToTarget(
       ...(note.contentHash ? { contentHash: note.contentHash } : {}),
     };
     await saveConnectorSync(done);
-    await markNoteSynced(noteKey);
     return connectorRow(done, profile.id);
   } catch (e) {
     const failed: ConnectorSyncRow = {
@@ -208,13 +191,13 @@ export async function syncNoteToTarget(
 }
 
 /** 侧边栏徽章统一查询：notion → notionMappings；其他 → connectorSync */
-export async function getTargetSyncRow(ref: SyncRef): Promise<TargetSyncRow | null> {
+export async function getTargetSyncRow(noteKey: string): Promise<TargetSyncRow | null> {
   const profile = await getActiveConnectorProfile();
   if (!profile) return null;
   if (profile.kind === 'notion') {
-    const m = await getNotionMapping(ref);
+    const m = await getNotionMapping(noteKey);
     return m ? notionRow(m, profile.id) : null;
   }
-  const row = await getConnectorSync(ref, profile.id);
+  const row = await getConnectorSync(noteKey, profile.id);
   return row ? connectorRow(row, profile.id) : null;
 }

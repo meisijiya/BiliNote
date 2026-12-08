@@ -18,15 +18,12 @@ import {
 } from '../notion';
 import {
   db,
-  getNote,
   getNotionConfig,
   getNotionMapping,
   saveNotionMapping,
   findCoursePageId,
-  markNoteSynced,
   type NoteRow,
   type NotionMappingRow,
-  type SyncRef,
 } from '../storage';
 import { getBackgroundNoteStore } from '../notes/backgroundStore';
 import type { NoteRecord, NoteStore } from '../notes/types';
@@ -42,7 +39,6 @@ import type {
 /** 文件化 NoteRecord → 既有同步路径消费的 NoteRow（正文/摘要都来自文件） */
 function toNoteRow(record: NoteRecord): NoteRow {
   return {
-    ...(record.id !== undefined ? { id: record.id } : {}),
     bvid: record.bvid,
     cid: record.cid,
     title: record.title,
@@ -68,10 +64,8 @@ export interface NotionSyncStorageDeps {
 export function createNotionSyncStorage(deps: NotionSyncStorageDeps = {}): SyncStorage {
   const noteStore = deps.noteStore ?? getBackgroundNoteStore();
   return {
-    getNote: async (ref: SyncRef): Promise<NoteRow | undefined> => {
-      // 旧数字行号仍是 Dexie 源（迁移完成前）；noteKey 一律读文件
-      if (typeof ref === 'number') return getNote(ref);
-      const record = await noteStore.get(ref);
+    getNote: async (noteKey: string): Promise<NoteRow | undefined> => {
+      const record = await noteStore.get(noteKey);
       return record ? toNoteRow(record) : undefined;
     },
     getVideo: async (bvid) => {
@@ -85,13 +79,12 @@ export function createNotionSyncStorage(deps: NotionSyncStorageDeps = {}): SyncS
     getMapping: getNotionMapping,
     saveMapping: saveNotionMapping,
     findCoursePageId,
-    markNoteClean: markNoteSynced,
   };
 }
 
 /** 用存储的 NotionConfig 跑既有整页同步路径（原 background.doSyncNote，行为不变） */
 export async function syncNoteWithStoredConfig(
-  ref: SyncRef,
+  noteKey: string,
   force?: boolean,
   deps: NotionSyncStorageDeps = {},
 ): Promise<NotionMappingRow> {
@@ -105,7 +98,7 @@ export async function syncNoteWithStoredConfig(
     rootPageId: config.rootPageId,
     // botId 仅当配置期缓存过（users/me）才有值；缺省时按 rootPageId 单维度 scope
     botId: config.botId,
-    ...(typeof ref === 'string' ? { noteKey: ref } : { noteId: ref }),
+    noteKey,
     force,
     storage: createNotionSyncStorage(deps),
   });
@@ -143,11 +136,10 @@ export function createNotionConnector(
     },
 
     async upsertCourseNote(input: UpsertNoteInput): Promise<UpsertNoteResult> {
-      const ref = input.noteKey ?? input.noteId;
-      if (ref === undefined) {
+      if (input.noteKey === undefined) {
         throw new Error('Notion 连接器需要 noteKey（走既有整页同步路径）');
       }
-      const row = await runSync(ref);
+      const row = await runSync(input.noteKey);
       if (row.syncStatus !== 'synced') {
         throw new Error(row.error ?? `Notion 同步未成功（${row.syncStatus}）`);
       }

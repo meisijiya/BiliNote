@@ -6,6 +6,7 @@
  * - 每个项目一个默认写入目标（active profile），用户可在设置页单选切换；
  * - MCP 是扩展边界，不是统一数据模型 —— 连接器只做能力映射（create/append/update 等）。
  */
+import type { NotionMappingRow } from '../storage/db';
 
 export type ConnectorKind =
   | 'notion'
@@ -63,7 +64,7 @@ export interface ConnectorTestResult {
   detail: string;
 }
 
-/** 写入目标输入。notion 适配器走既有整页同步路径，需要 noteId 定位本地笔记 */
+/** 写入目标输入。notion 适配器走既有整页同步路径，需要 noteKey 定位本地笔记 */
 export interface UpsertNoteInput {
   courseTitle: string;
   chapterTitle?: string;
@@ -74,8 +75,6 @@ export interface UpsertNoteInput {
   externalId?: string;
   /** notion 适配器专用：本地笔记身份（走 syncNoteToNotion 既有路径） */
   noteKey?: string;
-  /** notion 适配器专用：旧数字行号（迁移完成前保留） */
-  noteId?: number;
 }
 
 export interface UpsertNoteResult {
@@ -228,10 +227,7 @@ export const CONNECTOR_PRESETS: ConnectorPreset[] = [
 export interface ConnectorDeps {
   fetchImpl?: typeof fetch;
   /** notion 专用：替换既有整页同步入口（默认 syncNoteWithStoredConfig） */
-  notionSync?: (
-    ref: import('../storage/db').SyncRef,
-    force?: boolean,
-  ) => Promise<import('../storage/db').NotionMappingRow>;
+  notionSync?: (noteKey: string, force?: boolean) => Promise<NotionMappingRow>;
   /**
    * MCP 401 鉴权兜底重试成功后的 scheme 持久化出口（默认经 registry 写回 profile，
    * 见 mcpConnector.withAuthFallback）；测试注入 mock 以避免触碰 storage。

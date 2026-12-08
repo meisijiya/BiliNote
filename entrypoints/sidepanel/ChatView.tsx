@@ -35,8 +35,7 @@ interface Generating {
 }
 
 interface WrittenToast {
-  noteId?: number;
-  noteKey?: string;
+  noteKey: string;
   noteTitle: string;
   /** = 写入的 turn id（chatEntryId 与 turn.id 相同） */
   chatEntryId: string;
@@ -62,7 +61,7 @@ export default function ChatView(props: {
   /** 提问前先把笔记编辑器里未落盘的草稿保存（§5.6：避免旧草稿覆盖后台追加） */
   flushDraft: () => Promise<boolean>;
   onSeek: (seconds: number) => void;
-  onOpenNotes: (ref?: number | string) => void;
+  onOpenNotes: (noteKey?: string) => void;
   /** 当前选中的笔记风格：优先作为回答上下文 */
   style: NoteStyle;
 }) {
@@ -212,8 +211,7 @@ export default function ChatView(props: {
           break;
         case 'note-written':
           setToast({
-            ...(e.noteId !== undefined ? { noteId: e.noteId } : {}),
-            ...(e.noteKey !== undefined ? { noteKey: e.noteKey } : {}),
+            noteKey: e.noteKey,
             noteTitle: e.noteTitle,
             chatEntryId: e.chatEntryId,
           });
@@ -332,7 +330,7 @@ export default function ChatView(props: {
             <button
               type="button"
               className="hover:text-brand-500 dark:hover:text-brand-300 transition-colors cursor-pointer"
-              onClick={() => props.onOpenNotes(session?.targetNoteId)}
+              onClick={() => props.onOpenNotes(session?.targetNoteKey)}
             >
               查看
             </button>
@@ -600,7 +598,7 @@ export default function ChatView(props: {
             className="hover:text-brand-500 dark:hover:text-brand-300 transition-colors cursor-pointer"
             onClick={() => {
               setToast(null);
-              props.onOpenNotes(toast.noteKey ?? toast.noteId);
+              props.onOpenNotes(toast.noteKey);
             }}
           >
             查看

@@ -51,14 +51,14 @@ export type BgRequest =
     }
   | { type: 'notionValidateToken'; token: string }
   | { type: 'notionSearchPages'; query: string }
-  | { type: 'notionSyncNote'; noteKey?: string; noteId?: number; force?: boolean }
-  | { type: 'notionSyncStatus'; noteKey?: string; noteId?: number }
+  | { type: 'notionSyncNote'; noteKey: string; force?: boolean }
+  | { type: 'notionSyncStatus'; noteKey: string }
   | { type: 'connectorTest'; profile: ConnectorProfile }
   | { type: 'imaListKnowledgeBases'; clientId: string; apiKey: string }
   | { type: 'yuqueListKnowledgeBases'; token: string; host: string }
   | { type: 'connectorList' }
-  | { type: 'connectorSyncStatus'; noteKey?: string; noteId?: number }
-  | { type: 'noteSaved'; noteKey?: string; noteId?: number }
+  | { type: 'connectorSyncStatus'; noteKey: string }
+  | { type: 'noteSaved'; noteKey: string }
   /** 目录恢复授权后手动触发 pending 队列补写（设置页重新授权/绑定成功后发） */
   | { type: 'flushPendingNoteWrites' }
   /** 面板发起的文件服务请求：由 background 确保 offscreen 存在并转发 */
@@ -75,7 +75,7 @@ export type BgRequest =
 
 /** Background → Side Panel 广播（无 sendResponse） */
 export type BgBroadcast =
-  | { type: 'noteChanged'; noteId?: number; noteKey?: string }
+  | { type: 'noteChanged'; noteKey: string }
   /** pending 队列里无法补写的轮次已丢弃（聊天轮次被删除），面板据此提示 */
   | { type: 'notePendingDiscarded'; count: number; message: string };
 
@@ -183,10 +183,8 @@ export type ChatPortEvent =
   | { type: 'answer-done'; turnId: string; status: 'done' | 'cancelled' }
   | {
       type: 'note-written';
-      /** 文件化笔记没有 Dexie 行号；旧调用方仍可只读 noteId */
-      noteId?: number;
       /** 文件化后的笔记身份（打开笔记页用） */
-      noteKey?: string;
+      noteKey: string;
       noteTitle: string;
       chatEntryId: string;
     }

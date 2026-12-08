@@ -31,14 +31,12 @@ beforeEach(async () => {
   dir = fakeDirectoryHandle();
   files = createFileService({ getDirectory: async () => dir });
   await db.notes.clear();
-  await db.noteVersions.clear();
   await db.noteIndex.clear();
 });
 
 function deps(service: FileService = files) {
   return {
     notes: db.notes,
-    noteVersions: db.noteVersions,
     index: db.noteIndex,
     files: service,
     now: () => NOW,
