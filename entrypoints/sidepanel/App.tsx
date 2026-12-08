@@ -6,6 +6,7 @@ import MarkdownPreview from '../../components/MarkdownPreview';
 import Tabs, { type TabItem } from '../../components/Tabs';
 import ChatView from './ChatView';
 import NoteMigrationPanel from '../../components/NoteMigrationPanel';
+import NoteExternalIssues from '../../components/NoteExternalIssues';
 import ProfileView from './ProfileView';
 import {
   Badge,
@@ -45,8 +46,12 @@ import {
   type SubtitleSource,
 } from '../../lib/storage';
 import {
+  assignExternalNewKey,
   buildNoteCards,
+  detectExternalNotes,
   ensureTrashCleanup,
+  externalNoteHistory,
+  keepExternalDuplicate,
   listTrashEntries,
   NoteConflictError,
   NoteFileConflictError,
@@ -55,10 +60,12 @@ import {
   noteStore,
   prepareManualSync,
   purgeTrashEntry,
+  removeExternalMissingIndex,
   rescanNotesDirectory,
   resolveNoteAccess,
   restoreTrashEntry,
   searchNoteCards,
+  type ExternalNoteState,
   type NoteAccess,
   type NoteRecord,
   type NoteRef,
@@ -403,6 +410,8 @@ export default function App() {
   const [trashEntries, setTrashEntries] = useState<TrashEntry[] | null>(null);
   const [trashError, setTrashError] = useState('');
   const [trashBusy, setTrashBusy] = useState<string | null>(null);
+  /** 外部文件变化（重复 noteKey / 文件缺失 / blocks 可能过期）：打开笔记页时扫描 */
+  const [externalIssues, setExternalIssues] = useState<ExternalNoteState[]>([]);
 
   // ---- 当前视频的分析视图（按 视频+分P+风格 隔离） ----
   const currentKey = ctx && style ? viewKeyOf(ctx, style) : null;
@@ -451,6 +460,10 @@ export default function App() {
   /** 笔记页数据源：有视频看当前视频，无视频看全部（含 Dexie 迁移预览） */
   const noteSource = ctx ? notes : allNotes;
   const activeNote = noteSource?.find((n) => n.noteKey === activeNoteKey);
+  /** 当前笔记的外部问题（详情页冲突徽章与面板共用） */
+  const activeExternalIssue = activeNote
+    ? externalIssues.find((issue) => issue.noteKey === activeNote.noteKey)
+    : undefined;
   /** 按视频聚合的卡片；详情页只消费这里的视频/分P/风格信息 */
   const noteCards = useMemo(() => buildNoteCards(noteSource ?? []), [noteSource]);
   const visibleCards = useMemo(() => searchNoteCards(noteCards, noteQuery), [noteCards, noteQuery]);
@@ -458,6 +471,19 @@ export default function App() {
     ? noteCards.find((card) => card.bvid === activeNote.bvid)
     : undefined;
   const noteTotal = noteCards.reduce((sum, card) => sum + card.noteCount, 0);
+  /** 外部问题按视频聚合，用于卡片上的「重复键 / 文件缺失」标记 */
+  const externalByBvid = useMemo(() => {
+    const map = new Map<string, { duplicate: number; missing: number }>();
+    for (const issue of externalIssues) {
+      const bvid = issue.file?.meta.bvid ?? issue.indexRow?.bvid;
+      if (!bvid) continue;
+      const entry = map.get(bvid) ?? { duplicate: 0, missing: 0 };
+      if (issue.status === 'duplicate') entry.duplicate += 1;
+      else if (issue.status === 'missing') entry.missing += 1;
+      map.set(bvid, entry);
+    }
+    return map;
+  }, [externalIssues]);
   /** 访问模式跟随 resolveNoteAccess；未探测完前沿用旧行为按可读可写处理 */
   const canReadNotes = noteAccess?.canReadContent ?? true;
   const canWriteNotes = noteAccess?.canWrite ?? true;
@@ -841,6 +867,30 @@ export default function App() {
     if (ctx?.bvid) void loadNotes(ctx.bvid);
   }, [ctx?.bvid, loadNotes]);
 
+  /**
+   * 外部文件变化检测（打开笔记页时）：扫描笔记目录，按 frontmatter 的 noteKey
+   * 重新索引被外部重命名/新增的文件；重复键、缺失与 blocks 过期留给界面提示。
+   */
+  const refreshExternalState = useCallback(async (): Promise<void> => {
+    const access = await resolveNoteAccess().catch(() => null);
+    if (!access || access.mode !== 'file') {
+      setExternalIssues([]);
+      return;
+    }
+    try {
+      const report = await detectExternalNotes();
+      setExternalIssues(report.issues);
+      if (report.reindexed > 0) {
+        setNoteNotice(`已按 frontmatter 重新索引 ${report.reindexed} 篇外部变化笔记`);
+      }
+    } catch (error) {
+      setExternalIssues([]);
+      setNoteNotice(
+        `扫描笔记目录失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }, []);
+
   /** 回收站里当前视频/全量的列表依赖同一份数据源，删除/恢复后统一刷新 */
   const reloadNoteList = useCallback(async () => {
     if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
@@ -893,6 +943,8 @@ export default function App() {
       setRebindMessage({ kind: 'ok', text: `${parts.join('；')}。` });
 
       setNoteAccess(await resolveNoteAccess());
+      // 新目录可能带进来重复 noteKey / blocks 过期：扫描后同样标出来
+      await refreshExternalState();
       await reloadNoteList();
       void browser.runtime
         .sendMessage({ type: 'flushPendingNoteWrites' })
@@ -906,7 +958,7 @@ export default function App() {
       setRebindBusy(false);
       setRebindProgress(null);
     }
-  }, [rebindBusy, reloadNoteList]);
+  }, [rebindBusy, refreshExternalState, reloadNoteList]);
 
 
   // 同步状态轮询（编辑器打开期间 2s 一次，本地消息开销极低）
@@ -996,8 +1048,12 @@ export default function App() {
     const key = activeNoteKeyRef.current;
     if (!key) return;
     try {
-      const note =
-        (await noteStore.reload(key)) ?? (await noteStore.get(key));
+      let note = (await noteStore.reload(key)) ?? (await noteStore.get(key));
+      if (!note) {
+        // 文件可能被外部重命名/移走：先扫描按 frontmatter 重新索引，再重试一次
+        await refreshExternalState();
+        note = (await noteStore.reload(key)) ?? (await noteStore.get(key));
+      }
       if (!note) {
         setNoteConflict(null);
         setIndexStale(false);
@@ -1025,9 +1081,11 @@ export default function App() {
     const key = activeNoteKeyRef.current;
     if (!key) return;
     const content = draftRef.current;
-    const latest = noteConflict?.latest;
     setSaving(true);
     try {
+      // 外部重命名后索引路径可能过期：先按 frontmatter 对齐，覆盖写到真正的文件
+      await refreshExternalState();
+      const latest = noteConflict?.latest;
       const saved = await noteStore.save(
         key,
         { contentMd: content },
@@ -1074,14 +1132,19 @@ export default function App() {
     void ensureTrashCleanup().catch(() => {});
   }, [activeTab]);
 
-  // 无视频上下文：笔记 Tab 拉全量笔记
+  // 有视频上下文时卡片数据来自 notes；无上下文时由打开笔记页的扫描流程拉全量
   useEffect(() => {
-    if (ctx) {
-      setAllNotes(null);
-      return;
-    }
-    if (activeTab === 'notes') void loadAllNotes();
-  }, [ctx?.bvid, ctx?.cid, activeTab, loadAllNotes]);
+    if (ctx) setAllNotes(null);
+  }, [ctx?.bvid, ctx?.cid]);
+
+  // 打开笔记页：先检测外部文件变化（重命名/新文件写回索引），再刷新列表
+  useEffect(() => {
+    if (activeTab !== 'notes') return;
+    void (async () => {
+      await refreshExternalState();
+      await reloadNoteList();
+    })();
+  }, [activeTab, refreshExternalState, reloadNoteList]);
   const [chatState, setChatState] = useState<ChatStatePayload | null>(null);
   const [playbackTime, setPlaybackTime] = useState(0);
 
@@ -1525,6 +1588,8 @@ export default function App() {
     if (!confirm(`确定删除笔记「${note.title}」？删除后会整组移入回收站，保留 30 天。`)) {
       return;
     }
+    // 先按 frontmatter 对齐索引路径，避免外部重命名后删到旧路径、留下孤儿文件
+    await refreshExternalState();
     try {
       await noteStore.remove(note.noteKey);
       showToast(`已移入回收站「${note.title}」（30 天内可恢复）`);
@@ -1601,6 +1666,65 @@ export default function App() {
     } finally {
       setTrashBusy(null);
     }
+  };
+
+  // ---- 外部文件变化动作（重复 noteKey / 文件缺失） ----
+
+  /** 重复 noteKey：保留选中文件为正式条目，其余副本整组移入回收站（历史不动） */
+  const keepDuplicateAsOfficialNote = async (
+    noteKey: string,
+    keepPath: string[],
+    copyPaths: string[][],
+  ) => {
+    try {
+      const result = await keepExternalDuplicate({ noteKey, keepPath, copyPaths });
+      showToast(
+        `已保留 ${keepPath.join('/')} 为正式条目${
+          result.trashed.length > 0 ? `，${result.trashed.length} 份副本移入回收站（30 天内可恢复）` : ''
+        }`,
+      );
+    } catch (e) {
+      setNoteNotice(`处理重复笔记失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    await refreshExternalState();
+    await reloadNoteList();
+  };
+
+  /** 重复 noteKey：给副本分配新键保留为独立笔记（只改 frontmatter，不移动文件） */
+  const assignDuplicateNewKey = async (noteKey: string, path: string[]) => {
+    try {
+      const result = await assignExternalNewKey({ noteKey, path });
+      showToast(`已分配新键 ${result.noteKey}，副本保留为独立笔记`);
+    } catch (e) {
+      setNoteNotice(`分配新键失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    await refreshExternalState();
+    await reloadNoteList();
+  };
+
+  /** 文件缺失：只移除索引；`.history/` 历史版本与回收站文件保留 */
+  const removeMissingIndex = async (noteKey: string) => {
+    try {
+      const removed = await removeExternalMissingIndex(noteKey);
+      showToast(removed ? '已移除索引（历史版本文件保留）' : '索引已不存在');
+    } catch (e) {
+      setNoteNotice(`移除索引失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (activeNoteKeyRef.current === noteKey) {
+      setActiveNoteKey(null);
+      noteRevRef.current = 1;
+      noteHashRef.current = undefined;
+      setDraft('');
+      setSavedDraft('');
+      setSyncInfo(null);
+      setNoteConflict(null);
+      setIndexStale(false);
+    }
+    await refreshExternalState();
+    await reloadNoteList();
   };
 
   const localBadge = persistBadge(noteAccess, saving, draft !== savedDraft);
@@ -2160,6 +2284,15 @@ export default function App() {
                 </p>
                 <Badge tone={localBadge.tone}>{localBadge.text}</Badge>
                 <Badge tone={remoteBadge.tone}>{remoteBadge.text}</Badge>
+                {activeExternalIssue && (
+                  <Badge tone="warning">
+                    {activeExternalIssue.status === 'duplicate'
+                      ? '重复文件'
+                      : activeExternalIssue.status === 'missing'
+                        ? '文件缺失'
+                        : '可视化块可能过期'}
+                  </Badge>
+                )}
               </div>
 
               {noteNotice && (
@@ -2225,6 +2358,18 @@ export default function App() {
                   />
                 </div>
               )}
+
+              <div className="mt-2">
+                <NoteExternalIssues
+                  issues={externalIssues}
+                  activeNoteKey={activeNote.noteKey}
+                  onOpenNote={openDetailNote}
+                  onKeepDuplicate={keepDuplicateAsOfficialNote}
+                  onAssignNewKey={assignDuplicateNewKey}
+                  onRemoveMissing={removeMissingIndex}
+                  loadHistory={externalNoteHistory}
+                />
+              </div>
 
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
                 {canWriteNotes ? (
@@ -2400,6 +2545,19 @@ export default function App() {
                 />
               )}
 
+              {externalIssues.length > 0 && (
+                <div className="mb-2">
+                  <NoteExternalIssues
+                    issues={externalIssues}
+                    onOpenNote={openDetailNote}
+                    onKeepDuplicate={keepDuplicateAsOfficialNote}
+                    onAssignNewKey={assignDuplicateNewKey}
+                    onRemoveMissing={removeMissingIndex}
+                    loadHistory={externalNoteHistory}
+                  />
+                </div>
+              )}
+
               <div className="space-y-2">
                 <div className="relative">
                   <SearchIcon
@@ -2484,6 +2642,21 @@ export default function App() {
                           {card.styles.map((st) => noteStyleLabel(st)).join(' / ')} ·{' '}
                           {card.noteCount} 篇笔记
                         </span>
+                        {((externalByBvid.get(card.bvid)?.duplicate ?? 0) > 0 ||
+                          (externalByBvid.get(card.bvid)?.missing ?? 0) > 0) && (
+                          <span className="mt-1 flex flex-wrap gap-1">
+                            {(externalByBvid.get(card.bvid)?.duplicate ?? 0) > 0 && (
+                              <Badge tone="warning">
+                                重复 noteKey ×{externalByBvid.get(card.bvid)?.duplicate}
+                              </Badge>
+                            )}
+                            {(externalByBvid.get(card.bvid)?.missing ?? 0) > 0 && (
+                              <Badge tone="warning">
+                                文件缺失 ×{externalByBvid.get(card.bvid)?.missing}
+                              </Badge>
+                            )}
+                          </span>
+                        )}
                         <span className="mt-0.5 block text-[11px] text-ink-3 dark:text-ink-3-dark tnum">
                           最近更新 {new Date(card.updatedAt).toLocaleString('zh-CN')}
                           {pendingCountOfNotes(card.notes, pendingWriteCounts) > 0

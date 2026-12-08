@@ -14,6 +14,7 @@ export * from './noteListView';
 export * from './manualSync';
 export * from './trash';
 export * from './scan';
+export * from './externalState';
 export { buildNoteIndexRow } from './noteIndexRow';
 export {
   noteStore,
@@ -24,9 +25,15 @@ export {
   purgeTrashEntry,
   ensureTrashCleanup,
   rescanNotesDirectory,
+  detectExternalNotes,
+  keepExternalDuplicate,
+  assignExternalNewKey,
+  removeExternalMissingIndex,
+  externalNoteHistory,
 } from './activeStore';
 export type {
   NoteAccess,
   NoteStoreMode,
   NotesRescanResult,
+  ExternalNoteReport,
 } from './activeStore';
