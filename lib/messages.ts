@@ -13,6 +13,7 @@ import type {
 import type { ConnectorProfile } from './connectors/types';
 import type { SttProvider } from './transcribe/stt';
 import type { ReasoningEffort } from './llm/client';
+import type { FileServiceRequest } from './notes/fileProtocol';
 
 export interface PageInfo {
   cid: number;
@@ -58,6 +59,8 @@ export type BgRequest =
   | { type: 'connectorList' }
   | { type: 'connectorSyncStatus'; noteId: number }
   | { type: 'noteSaved'; noteId: number }
+  /** 面板发起的文件服务请求：由 background 确保 offscreen 存在并转发 */
+  | { type: 'fileRequest'; request: FileServiceRequest }
   | { type: 'chatGetState'; bvid: string; cid: number }
   /** 把话题锚点立即改为当前播放进度（不再等下一次提问） */
   | { type: 'chatUpdateTopicAnchor'; topicId: string }

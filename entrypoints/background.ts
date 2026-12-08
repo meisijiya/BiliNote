@@ -113,9 +113,16 @@ import {
   type TranscribeStage,
   type VideoContextInfo,
 } from '../lib/messages';
+import { FileServiceError } from '../lib/notes/fileService';
+import {
+  isOffscreenMessage,
+  type FileServiceMessage,
+} from '../lib/notes/fileProtocol';
+import { sendFileRequest } from '../lib/notes/fileClient';
 
 function errorMessage(e: unknown): string {
   if (e instanceof LLMError) return e.userMessage;
+  if (e instanceof FileServiceError) return e.message;
   if (e instanceof SttError) return e.userMessage;
   if (e instanceof NotionError) return e.userMessage;
   if (
@@ -1174,10 +1181,17 @@ export default defineBackground(() => {
   // P2：同步防抖/队列只在内存 —— SW 重启后恢复：syncing 归位 pending，pending/error 重新入队
   void rehydrateSyncQueue().catch(() => {});
 
-  browser.runtime.onMessage.addListener((msg: BgRequest, _sender, sendResponse) => {
+  browser.runtime.onMessage.addListener((msg: BgRequest | FileServiceMessage, _sender, sendResponse) => {
+    // 发给 offscreen 文件服务的消息不归 background 处理（避免抢答）
+    if (isOffscreenMessage(msg)) return;
     (async () => {
       try {
         switch (msg.type) {
+          case 'fileRequest': {
+            const data = await sendFileRequest(msg.request);
+            sendResponse({ ok: true, data });
+            return;
+          }
           case 'getVideoContext': {
             const ctx = await resolveVideoContext();
             sendResponse({ ok: true, data: ctx });
