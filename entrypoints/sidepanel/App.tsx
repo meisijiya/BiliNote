@@ -57,6 +57,7 @@ import {
   noteForStyle,
   noteStore,
   purgeTrashEntry,
+  rescanNotesDirectory,
   resolveNoteAccess,
   restoreTrashEntry,
   searchNoteCards,
@@ -65,6 +66,13 @@ import {
   type NoteRef,
   type TrashEntry,
 } from '../../lib/notes';
+import {
+  canWriteNotes as canWriteNotesDirectory,
+  pickBindingDirectory,
+  resolveBindingState,
+  saveBindingDir,
+  type BindingStatus,
+} from '../../lib/notes/bindingDir';
 import {
   countPendingNoteWritesByNoteKey,
   type PendingNoteWriteCounts,
@@ -227,6 +235,82 @@ function NoteCover({ url }: { url?: string }) {
 }
 
 /** 详情页分P/风格 chip 的选中态样式 */
+/** 非已授权状态的可读说明（重新选择目录时给出明确原因） */
+function bindingStateMessage(status: BindingStatus): string {
+  const name = status.directoryName ?? '所选目录';
+  switch (status.state) {
+    case 'granted':
+      return '';
+    case 'needs-permission':
+      return `「${name}」的读写权限未授予，无法读取笔记文件。请在设置页重新授权，或重新选择目录。`;
+    case 'denied':
+      return `你已拒绝「${name}」的读写权限。请重新选择目录。`;
+    case 'unavailable':
+      return `「${name}」不可用（可能已被移动或删除）。请重新选择目录。`;
+    case 'unconfigured':
+      return '尚未选择笔记目录。';
+  }
+}
+
+/**
+ * 笔记页内联的目录恢复入口：未绑定 / 目录不可用时直接重新选择目录，
+ * 选完扫描已有笔记文件并重建索引；失败原因原样展示。
+ */
+function NotesRebindPrompt({
+  mode,
+  busy,
+  progress,
+  message,
+  onRebind,
+}: {
+  mode: NoteAccess['mode'];
+  busy: boolean;
+  progress: { done: number; total: number } | null;
+  message: { kind: 'ok' | 'err'; text: string } | null;
+  onRebind(): void;
+}) {
+  const needsRebind = mode !== 'file';
+  if (!needsRebind && !message) return null;
+  return (
+    <div className="mb-2 rounded-[10px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+      {needsRebind && (
+        <>
+          <p className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300">
+            <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+            <span>
+              {mode === 'dexie-preview'
+                ? '尚未绑定笔记目录：当前是 Dexie 存量预览（只读）。选择目录后会扫描已有笔记文件并恢复列表。'
+                : '笔记目录当前不可用：只显示索引元数据。重新选择目录并扫描后即可继续阅读与编辑。'}
+            </span>
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button variant="primary" size="sm" disabled={busy} onClick={onRebind}>
+              <SettingsIcon size={12} />
+              {busy ? '扫描中…' : mode === 'dexie-preview' ? '选择笔记目录' : '重新选择目录'}
+            </Button>
+            {progress && (
+              <span className="text-[11px] text-ink-2 dark:text-ink-2-dark tnum">
+                扫描笔记文件 {progress.done}/{progress.total}
+              </span>
+            )}
+          </div>
+        </>
+      )}
+      {message && (
+        <p
+          className={`${needsRebind ? 'mt-1.5 ' : ''}text-[11px] ${
+            message.kind === 'ok'
+              ? 'text-emerald-600 dark:text-emerald-400'
+              : 'text-red-600 dark:text-red-400'
+          }`}
+        >
+          {message.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function chipClass(active: boolean): string {
   return `rounded-full px-2 py-0.5 text-xs transition-colors cursor-pointer ${
     active
@@ -253,6 +337,16 @@ export default function App() {
   /** noteKey → 待补写数量（聊天回答因权限缺失暂未落盘） */
   const [pendingWriteCounts, setPendingWriteCounts] = useState<PendingNoteWriteCounts>({});
   const [noteAccess, setNoteAccess] = useState<NoteAccess | null>(null);
+  /** 重新绑定目录（清空数据/换机器后恢复）：扫描进度与结果提示 */
+  const [rebindBusy, setRebindBusy] = useState(false);
+  const [rebindProgress, setRebindProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const [rebindMessage, setRebindMessage] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+  } | null>(null);
   const [activeNoteKey, setActiveNoteKey] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [savedDraft, setSavedDraft] = useState('');
@@ -750,6 +844,67 @@ export default function App() {
     if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
     else await loadAllNotes();
   }, [loadNotes, loadAllNotes]);
+
+  /**
+   * 重新绑定笔记目录：清空扩展数据 / 换机器后目录 handle 已丢失，
+   * 重新选择目录 → 权限校验 → 保存 → 扫描 BiliNote/ 并按 noteKey 重建索引。
+   * 目录不可读或权限不足时明确报错，不写入半份索引。
+   */
+  const onRebindNotesDirectory = useCallback(async () => {
+    if (rebindBusy) return;
+    setRebindBusy(true);
+    setRebindMessage(null);
+    setRebindProgress(null);
+    try {
+      let handle: FileSystemDirectoryHandle;
+      try {
+        handle = await pickBindingDirectory();
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') return;
+        setRebindMessage({
+          kind: 'err',
+          text: `选择目录失败：${(e as Error).message}`,
+        });
+        return;
+      }
+
+      const status = await resolveBindingState(handle);
+      if (!canWriteNotesDirectory(status.state)) {
+        setRebindMessage({ kind: 'err', text: bindingStateMessage(status) });
+        return;
+      }
+
+      await saveBindingDir(handle);
+      const result = await rescanNotesDirectory({
+        onProgress: ({ done, total }) => setRebindProgress({ done, total }),
+      });
+
+      const parts = [`已绑定「${handle.name}」并恢复 ${result.indexed} 篇笔记`];
+      if (result.scan.conflicts.length > 0) {
+        parts.push(
+          `${result.scan.conflicts.length} 个重复 noteKey 已标记，暂取最近更新的一份`,
+        );
+      }
+      if (result.scan.skipped > 0) {
+        parts.push(`忽略 ${result.scan.skipped} 个非笔记文件`);
+      }
+      setRebindMessage({ kind: 'ok', text: `${parts.join('；')}。` });
+
+      setNoteAccess(await resolveNoteAccess());
+      await reloadNoteList();
+      void browser.runtime
+        .sendMessage({ type: 'flushPendingNoteWrites' })
+        .catch(() => {});
+    } catch (e) {
+      setRebindMessage({
+        kind: 'err',
+        text: `扫描笔记目录失败：${(e as Error).message}`,
+      });
+    } finally {
+      setRebindBusy(false);
+      setRebindProgress(null);
+    }
+  }, [rebindBusy, reloadNoteList]);
 
 
   // 同步状态轮询（编辑器打开期间 2s 一次，本地消息开销极低）
@@ -2203,12 +2358,16 @@ export default function App() {
                 </div>
               )}
 
-              {noteAccess && noteAccess.mode !== 'file' && (
-                <p className="mt-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
-                  {noteAccess.mode === 'dexie-preview'
-                    ? '尚未绑定笔记目录：这是 Dexie 存量预览（只读）。绑定目录后笔记会保存为 Markdown 文件。'
-                    : '笔记目录当前不可用：正文与写入均不可用。请到设置页重新授权。'}
-                </p>
+              {noteAccess && (
+                <div className="mt-2">
+                  <NotesRebindPrompt
+                    mode={noteAccess.mode}
+                    busy={rebindBusy}
+                    progress={rebindProgress}
+                    message={rebindMessage}
+                    onRebind={() => void onRebindNotesDirectory()}
+                  />
+                </div>
               )}
 
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -2365,12 +2524,14 @@ export default function App() {
                 </p>
               )}
 
-              {noteAccess && noteAccess.mode !== 'file' && (
-                <p className="mb-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
-                  {noteAccess.mode === 'dexie-preview'
-                    ? '尚未绑定笔记目录：以下是 Dexie 存量预览（只读）。绑定目录后笔记会保存为 Markdown 文件。'
-                    : '笔记目录当前不可用：只显示索引元数据，正文与写入均不可用。请到设置页重新授权。'}
-                </p>
+              {noteAccess && (
+                <NotesRebindPrompt
+                  mode={noteAccess.mode}
+                  busy={rebindBusy}
+                  progress={rebindProgress}
+                  message={rebindMessage}
+                  onRebind={() => void onRebindNotesDirectory()}
+                />
               )}
 
               {noteAccess?.mode === 'file' && (
@@ -2420,10 +2581,15 @@ export default function App() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled
-                    title="重新绑定笔记目录将在后续版本提供"
+                    disabled={rebindBusy || !noteAccess || noteAccess.mode === 'file'}
+                    title={
+                      noteAccess?.mode === 'file'
+                        ? '更换绑定目录请到设置页操作'
+                        : '重新选择笔记目录并扫描已有笔记文件'
+                    }
+                    onClick={() => void onRebindNotesDirectory()}
                   >
-                    <SettingsIcon size={12} /> 重新绑定
+                    <SettingsIcon size={12} /> {rebindBusy ? '扫描中…' : '重新绑定'}
                   </Button>
                   <span className="ml-auto shrink-0 text-[11px] text-ink-3 dark:text-ink-3-dark tnum">
                     {visibleCards.length} 个视频 / {noteTotal} 篇
