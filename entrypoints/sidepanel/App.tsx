@@ -53,6 +53,10 @@ import {
   type NoteRef,
 } from '../../lib/notes';
 import {
+  countPendingNoteWritesByNoteKey,
+  type PendingNoteWriteCounts,
+} from '../../lib/notes/pendingWrites';
+import {
   ANALYZE_PORT,
   type AnalyzePortEvent,
   type ChatStatePayload,
@@ -191,6 +195,8 @@ export default function App() {
 
   // ---- 笔记（F-05）----
   const [notes, setNotes] = useState<NoteRecord[]>([]);
+  /** noteKey → 待补写数量（聊天回答因权限缺失暂未落盘） */
+  const [pendingWriteCounts, setPendingWriteCounts] = useState<PendingNoteWriteCounts>({});
   const [noteAccess, setNoteAccess] = useState<NoteAccess | null>(null);
   const [activeNoteKey, setActiveNoteKey] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -621,6 +627,7 @@ export default function App() {
       setNoteAccess(access);
       const rows = await noteStore.list({ bvid });
       setNotes(rows);
+      void countPendingNoteWritesByNoteKey().then(setPendingWriteCounts).catch(() => {});
       return rows;
     } catch {
       /* 目录/IndexedDB 未就绪 */
@@ -773,7 +780,17 @@ export default function App() {
   // Chat 写笔记广播：笔记未在编辑时跟随刷新；正在编辑则草稿优先（§9.13 并发两份都保留）
   useEffect(() => {
     const listener = (msg: unknown) => {
-      const m = msg as { type?: string; noteId?: number };
+      const m = msg as { type?: string; noteId?: number; message?: string };
+      if (m?.type === 'notePendingDiscarded') {
+        // pending 队列里对应的聊天轮次已删除：明确告知，不静默丢弃
+        setSaveToast({
+          text: m.message ?? '有聊天问答已删除，待写入笔记的内容已丢弃',
+          tone: 'error',
+        });
+        if (saveToastTimer.current) clearTimeout(saveToastTimer.current);
+        saveToastTimer.current = setTimeout(() => setSaveToast(null), 3500);
+        return;
+      }
       if (m?.type !== 'noteChanged') return;
       const c = ctxRef.current;
       if (c) void loadNotes(c.bvid);
@@ -1795,6 +1812,9 @@ export default function App() {
                             {new Date(n.updatedAt).toLocaleString('zh-CN')}
                             {n.style ? ` · ${noteStyleLabel(n.style)}` : ''}
                             {hasQaSection(n.contentMd) ? ' · 含追问' : ''}
+                            {pendingWriteCounts[n.noteKey]
+                              ? ` · 待写入 ${pendingWriteCounts[n.noteKey]} 条`
+                              : ''}
                           </span>
                         </button>
                         {(noteAccess?.canWrite ?? true) && (
@@ -1939,6 +1959,9 @@ export default function App() {
                       <span className="shrink-0 text-ink-3 dark:text-ink-3-dark tnum">
                         {new Date(n.updatedAt).toLocaleDateString('zh-CN')}
                         {n.style ? ` · ${noteStyleLabel(n.style)}` : ''}
+                        {pendingWriteCounts[n.noteKey]
+                          ? ` · 待写入 ${pendingWriteCounts[n.noteKey]} 条`
+                          : ''}
                       </span>
                     </button>
                     {allNoteKey === n.noteKey &&
