@@ -45,23 +45,6 @@ export interface SummaryRow {
   createdAt: number;
 }
 
-/** 课程库条目：有分析结果或有笔记的视频 */
-export interface LibraryCourse {
-  bvid: string;
-  title: string;
-  cover: string;
-  owner: string;
-  duration: number;
-  parts: VideoPage[];
-  /** 最近一次活动所在分P */
-  latestCid: number;
-  latestStyle: NoteStyle;
-  /** 已缓存的风格 */
-  styles: NoteStyle[];
-  hasNotes: boolean;
-  lastAt: number;
-}
-
 export interface NoteRow {
   id?: number;
   bvid: string;
@@ -454,7 +437,7 @@ export async function clearAnalysisChunks(bvid: string, cid: number): Promise<vo
   await db.analysisChunks.where('[bvid+cid]').equals([bvid, cid]).delete();
 }
 
-/** 某视频的全部分析结果（课程库统计风格用） */
+/** 某视频的全部分析结果 */
 export async function listSummariesByVideo(bvid: string): Promise<SummaryRow[]> {
   return db.summaries.where('bvid').equals(bvid).toArray();
 }
@@ -578,57 +561,10 @@ export async function listNotesByVideo(bvid: string): Promise<NoteRow[]> {
   return rows.reverse();
 }
 
-/** 全部笔记（无视频上下文的课程库 / 笔记视图） */
+/** 全部笔记（无视频上下文的笔记视图） */
 export async function listAllNotes(): Promise<NoteRow[]> {
   const rows = await db.notes.orderBy('updatedAt').toArray();
   return rows.reverse();
-}
-
-/** 课程库：有分析结果或有笔记的视频，按最近活动倒序 */
-export async function listCourseLibrary(): Promise<LibraryCourse[]> {
-  const [videos, summaries, notes] = await Promise.all([
-    db.videos.toArray(),
-    db.summaries.toArray(),
-    db.notes.toArray(),
-  ]);
-  const byBvid = new Map<string, LibraryCourse>();
-  const ensure = (bvid: string): LibraryCourse => {
-    const hit = byBvid.get(bvid);
-    if (hit) return hit;
-    const video = videos.find((v) => v.bvid === bvid);
-    const row: LibraryCourse = {
-      bvid,
-      title: video?.title ?? bvid,
-      cover: video?.cover ?? '',
-      owner: video?.owner ?? '',
-      duration: video?.duration ?? 0,
-      parts: video?.parts ?? [],
-      latestCid: 0,
-      latestStyle: 'standard',
-      styles: [],
-      hasNotes: false,
-      lastAt: 0,
-    };
-    byBvid.set(bvid, row);
-    return row;
-  };
-  for (const s of summaries) {
-    const course = ensure(s.bvid);
-    const style = s.style ?? 'standard';
-    if (!course.styles.includes(style)) course.styles.push(style);
-    if (s.createdAt >= course.lastAt) {
-      course.lastAt = s.createdAt;
-      course.latestCid = s.cid;
-      course.latestStyle = style;
-    }
-  }
-  for (const n of notes) {
-    const course = ensure(n.bvid);
-    course.hasNotes = true;
-    if (course.latestCid === 0) course.latestCid = n.cid;
-    course.lastAt = Math.max(course.lastAt, n.updatedAt);
-  }
-  return [...byBvid.values()].sort((a, b) => b.lastAt - a.lastAt);
 }
 
 export async function listNoteVersions(noteId: number): Promise<NoteVersionRow[]> {
