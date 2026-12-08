@@ -8,6 +8,7 @@ import type { Cue, VideoPage } from '../bilibili/types';
 import type { AnalysisResult, VisualBlock } from '../summarize/types';
 import type { NoteStyle } from '../summarize/style';
 import type { ChatSession, ChatTopic, ChatTurn } from '../chat/types';
+import { makeNoteKey } from '../notes/noteKey';
 
 export interface VideoRow {
   bvid: string;
@@ -75,6 +76,8 @@ export interface NoteRow {
   style?: NoteStyle;
   /** 可视化块（可选；外部同步只消费 contentMd） */
   blocks?: VisualBlock[];
+  /** 文件化笔记的正文摘要（外部同步跳过未变内容用；旧行可能缺失） */
+  contentHash?: string;
   /** 乐观锁版本号（C3）：每次成功写入 +1；升级前的旧行运行时缺失，一律按 1 处理 */
   rev: number;
   createdAt: number;
@@ -149,7 +152,12 @@ export type NotionSyncStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'con
 /** 本地笔记 ↔ Notion 页面树映射（PRD 6.3 / F-07） */
 export interface NotionMappingRow {
   id?: number;
-  noteId: number;
+  /** 旧引用：Dexie 笔记行号（文件化笔记没有行号；迁移前仅旧映射有值） */
+  noteId?: number;
+  /** 笔记身份（noteKey）：新映射一律以它定位，不必依赖运行时行号 */
+  noteKey?: string;
+  /** 上次成功同步时的正文摘要（内容未变则跳过推送） */
+  contentHash?: string;
   /** 课程页（视频标题）；首次同步前可能尚未创建 */
   coursePageId?: string;
   /** 章节页（分 P 标题）；单 P 视频无章节页，内容直接写在课程页下 */
@@ -250,6 +258,13 @@ db.version(9).stores({
 // v10：聊天回答的待补写队列（只存引用，不存正文；chatEntryId 唯一保证入队幂等）
 db.version(10).stores({
   pendingNoteWrites: '++id, noteKey, &chatEntryId',
+});
+
+// v11：同步映射改以 noteKey 定位（旧数字 noteId 关联保留，迁移留待 T8）；
+// 映射行记录上次成功同步的 contentHash，内容未变时手动同步直接按「已同步」返回。
+db.version(11).stores({
+  notionMappings: '++id, noteId, noteKey, syncStatus',
+  connectorSync: '++id, noteId, noteKey, connectorId',
 });
 
 // ---------- 学习事件 ----------
@@ -637,25 +652,47 @@ export async function listNoteVersions(noteId: number): Promise<NoteVersionRow[]
 }
 
 export async function deleteNote(id: number): Promise<void> {
+  const row = await db.notes.get(id);
   await db.notes.delete(id);
   await db.noteVersions.where('noteId').equals(id).delete();
   await db.notionMappings.where('noteId').equals(id).delete();
   await db.connectorSync.where('noteId').equals(id).delete();
+  if (row) {
+    const key = makeNoteKey({ bvid: row.bvid, cid: row.cid, style: row.style });
+    await db.notionMappings.where('noteKey').equals(key).delete();
+    await db.connectorSync.where('noteKey').equals(key).delete();
+  }
 }
 
-/** 同步成功后清除 dirty 标记 */
-export async function markNoteSynced(id: number): Promise<void> {
-  await db.notes.update(id, { dirty: false });
+/** 同步映射的定位方式：noteKey（笔记身份）或旧数字行号 */
+export type SyncRef = number | string;
+
+function isNoteKeyRef(ref: SyncRef): ref is string {
+  return typeof ref === 'string';
+}
+
+/** 同步成功后清除 dirty 标记（文件化笔记不存 dirty：同步状态以映射行为准） */
+export async function markNoteSynced(ref: SyncRef): Promise<void> {
+  if (isNoteKeyRef(ref)) return;
+  await db.notes.update(ref, { dirty: false });
 }
 
 // ---------- Notion 同步映射（F-07） ----------
 
-export async function getNotionMapping(noteId: number): Promise<NotionMappingRow | undefined> {
-  return db.notionMappings.where('noteId').equals(noteId).first();
+export async function getNotionMapping(ref: SyncRef): Promise<NotionMappingRow | undefined> {
+  if (isNoteKeyRef(ref)) {
+    return db.notionMappings.where('noteKey').equals(ref).first();
+  }
+  return db.notionMappings.where('noteId').equals(ref).first();
 }
 
 export async function saveNotionMapping(row: NotionMappingRow): Promise<void> {
-  const existing = await db.notionMappings.where('noteId').equals(row.noteId).first();
+  const existing =
+    row.noteKey !== undefined
+      ? await db.notionMappings.where('noteKey').equals(row.noteKey).first()
+      : row.noteId !== undefined
+        ? await db.notionMappings.where('noteId').equals(row.noteId).first()
+        : undefined;
   const { id: _omit, ...changes } = row;
   if (existing) {
     await db.notionMappings.update(existing.id!, changes);
@@ -670,7 +707,10 @@ export type ConnectorSyncStatus = 'pending' | 'syncing' | 'synced' | 'error';
 /** 本地笔记 ↔ 非 Notion 连接器外部文档映射（知识连接 v1，讨论稿 §2） */
 export interface ConnectorSyncRow {
   id?: number;
-  noteId: number;
+  /** 旧引用：Dexie 笔记行号（文件化笔记没有行号） */
+  noteId?: number;
+  /** 笔记身份（noteKey） */
+  noteKey?: string;
   /** ConnectorProfile.id */
   connectorId: string;
   /** 外部文档 id（MCP 返回的 pageId/docId，或 bridge 文件相对路径） */
@@ -678,20 +718,27 @@ export interface ConnectorSyncRow {
   lastSyncedAt: number;
   syncStatus: ConnectorSyncStatus;
   error?: string;
+  /** 上次成功同步时的正文摘要（内容未变则跳过推送） */
+  contentHash?: string;
 }
 
 // ---------- 知识连接器同步映射 ----------
 
 export async function getConnectorSync(
-  noteId: number,
+  ref: SyncRef,
   connectorId?: string,
 ): Promise<ConnectorSyncRow | undefined> {
-  const rows = await db.connectorSync.where('noteId').equals(noteId).toArray();
+  const rows = isNoteKeyRef(ref)
+    ? await db.connectorSync.where('noteKey').equals(ref).toArray()
+    : await db.connectorSync.where('noteId').equals(ref).toArray();
   return connectorId ? rows.find((r) => r.connectorId === connectorId) : rows[0];
 }
 
 export async function saveConnectorSync(row: ConnectorSyncRow): Promise<void> {
-  const existing = await getConnectorSync(row.noteId, row.connectorId);
+  const existing = await getConnectorSync(
+    row.noteKey ?? row.noteId!,
+    row.connectorId,
+  );
   const { id: _omit, ...changes } = row;
   if (existing) {
     await db.connectorSync.update(existing.id!, changes);
@@ -709,17 +756,29 @@ export async function getLatestConnectorSync(
 }
 
 /** 同视频其他笔记已建过的课程页 id（避免每个分 P 各建一棵课程页）。
+ *  文件化笔记按 noteIndex 的 bvid 找 noteKey 映射，旧 Dexie 笔记按行号找；
  *  传 scope 时只认同一同步根页面（及同一 bot，双侧已知时）下的映射（C4）。 */
 export async function findCoursePageId(
   bvid: string,
   scope?: { rootPageId: string; botId?: string },
 ): Promise<string | undefined> {
-  const notes = await db.notes.where('bvid').equals(bvid).primaryKeys();
-  if (notes.length === 0) return undefined;
-  const mappings = await db.notionMappings
-    .where('noteId')
-    .anyOf(notes as number[])
-    .toArray();
+  const [noteKeys, noteIds] = await Promise.all([
+    db.noteIndex
+      .where('bvid')
+      .equals(bvid)
+      .toArray()
+      .then((rows) => rows.map((r) => r.noteKey)),
+    db.notes.where('bvid').equals(bvid).primaryKeys(),
+  ]);
+  const mappings: NotionMappingRow[] = [];
+  if (noteKeys.length > 0) {
+    mappings.push(...(await db.notionMappings.where('noteKey').anyOf(noteKeys).toArray()));
+  }
+  if (noteIds.length > 0) {
+    mappings.push(
+      ...(await db.notionMappings.where('noteId').anyOf(noteIds as number[]).toArray()),
+    );
+  }
   const hit = mappings.find((m) => {
     if (!m.coursePageId) return false;
     if (!scope) return true;

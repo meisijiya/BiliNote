@@ -51,14 +51,14 @@ export type BgRequest =
     }
   | { type: 'notionValidateToken'; token: string }
   | { type: 'notionSearchPages'; query: string }
-  | { type: 'notionSyncNote'; noteId: number; force?: boolean }
-  | { type: 'notionSyncStatus'; noteId: number }
+  | { type: 'notionSyncNote'; noteKey?: string; noteId?: number; force?: boolean }
+  | { type: 'notionSyncStatus'; noteKey?: string; noteId?: number }
   | { type: 'connectorTest'; profile: ConnectorProfile }
   | { type: 'imaListKnowledgeBases'; clientId: string; apiKey: string }
   | { type: 'yuqueListKnowledgeBases'; token: string; host: string }
   | { type: 'connectorList' }
-  | { type: 'connectorSyncStatus'; noteId: number }
-  | { type: 'noteSaved'; noteId: number }
+  | { type: 'connectorSyncStatus'; noteKey?: string; noteId?: number }
+  | { type: 'noteSaved'; noteKey?: string; noteId?: number }
   /** 目录恢复授权后手动触发 pending 队列补写（设置页重新授权/绑定成功后发） */
   | { type: 'flushPendingNoteWrites' }
   /** 面板发起的文件服务请求：由 background 确保 offscreen 存在并转发 */

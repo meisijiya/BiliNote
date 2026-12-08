@@ -1216,7 +1216,7 @@ export default function ConnectorsSection() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adding, setAdding] = useState<ConnectorPreset['id'] | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [autoSync, setAutoSync] = useState(true);
+  const [autoSync, setAutoSync] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -1402,7 +1402,7 @@ export default function ConnectorsSection() {
         </ul>
 
         <div className="mt-3 flex items-center justify-between gap-3 border-t border-line dark:border-line-dark pt-3">
-          <span>笔记保存后自动同步到知识库</span>
+          <span>笔记保存后自动同步到知识库（默认关闭）</span>
           <Switch
             checked={autoSync}
             onChange={(v) => {
