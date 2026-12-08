@@ -8,6 +8,7 @@ export * from './blocksSidecar';
 export * from './history';
 export * from './migrate';
 export * from './fileNoteStore';
+export * from './pendingWrites';
 export * from './noteListView';
 export { noteStore, resolveNoteAccess, getActiveNoteStore } from './activeStore';
 export type { NoteAccess, NoteStoreMode } from './activeStore';

@@ -27,6 +27,14 @@ const control = vi.hoisted(() => ({
     | null
     | ((id: number, patch: { contentMd?: string }, rev: number) => Promise<unknown>),
   activeConnectorProfile: null as null | Record<string, unknown>,
+  /** 测试注入的聊天笔记 store（fixture 在 beforeEach 设置） */
+  getNoteStore: null as null | (() => unknown),
+  /** 文件服务故障注入：needs-permission = 权限失效；io = 每次保存都失败 */
+  fileMode: 'granted' as 'granted' | 'needs-permission' | 'io',
+  /** 第 N 次 saveNoteFile 抛一次 CAS 冲突（0 = 不注入） */
+  conflictAtSaveCall: 0,
+  saveNoteFileCalls: 0,
+  sentMessages: [] as Record<string, unknown>[],
   syncNoteToTarget: null as null | ((noteId: number) => Promise<Record<string, unknown>>),
   syncCalls: [] as number[],
 }));
@@ -66,7 +74,9 @@ const bg = vi.hoisted(() => {
         ) => messageListeners.push(fn),
       },
       getPlatformInfo: async () => ({}),
-      sendMessage: async () => undefined,
+      sendMessage: async (message: Record<string, unknown>) => {
+        control.sentMessages.push(message);
+      },
     },
     tabs: {
       query: async () => [{ id: 1 }],
@@ -145,6 +155,10 @@ vi.mock('../lib/summarize', () => ({
   chunkSignature: () => 'sig',
 }));
 
+vi.mock('../lib/notes/backgroundStore', () => ({
+  getBackgroundNoteStore: () => control.getNoteStore!(),
+}));
+
 vi.mock('../lib/connectors', () => ({
   buildConnector: () => {
     throw new Error('测试不应构建连接器');
@@ -193,7 +207,69 @@ import {
   setPrefs,
 } from '../lib/storage';
 import { getSessionByVideo, getTopic, listTurnsByTopic } from '../lib/chat';
+import {
+  FileConflictError,
+  FileServiceError,
+  createFileService,
+  type FileService,
+} from '../lib/notes/fileService';
+import { createFileNoteStore } from '../lib/notes/fileNoteStore';
+import { parseNoteFile, readNoteMeta } from '../lib/notes/frontmatter';
+import { listPendingNoteWrites } from '../lib/notes/pendingWrites';
+import type { NoteStore } from '../lib/notes/types';
 import { ANALYZE_PORT, CHAT_PORT } from '../lib/messages';
+import { fakeDirectoryHandle, type FakeDirectoryHandle } from './fakeDirectoryHandle';
+
+// ---------- 聊天笔记文件（fake FSA + 真实文件服务/NoteStore） ----------
+
+let noteDir: FakeDirectoryHandle;
+let testNoteStore: NoteStore;
+
+function buildNoteStore(): void {
+  noteDir = fakeDirectoryHandle();
+  const base = createFileService({
+    getDirectory: async () => {
+      if (control.fileMode === 'needs-permission') {
+        throw new FileServiceError('needs-permission', '「我的笔记」的读写权限已失效');
+      }
+      return noteDir;
+    },
+  });
+  const files: FileService = {
+    ...base,
+    saveNoteFile(path, input) {
+      control.saveNoteFileCalls += 1;
+      if (control.conflictAtSaveCall === control.saveNoteFileCalls) {
+        throw new FileConflictError('并发写入冲突');
+      }
+      if (control.fileMode === 'io') {
+        throw new FileServiceError('io', '磁盘错误');
+      }
+      return base.saveNoteFile(path, input);
+    },
+  };
+  testNoteStore = createFileNoteStore({ files, index: db.noteIndex });
+  control.getNoteStore = () => testNoteStore;
+}
+
+async function noteFileContent(noteKey: string): Promise<string> {
+  const row = await db.noteIndex.get(noteKey);
+  if (!row) throw new Error(`索引里没有笔记：${noteKey}`);
+  let dir = noteDir;
+  for (const segment of row.path.slice(0, -1)) {
+    const child = dir.children.get(segment);
+    if (!child) throw new Error(`目录缺失：${segment}`);
+    dir = child;
+  }
+  const file = dir.files.get(row.path[row.path.length - 1]!);
+  if (!file) throw new Error(`文件缺失：${row.path.join('/')}`);
+  return file.content;
+}
+
+async function noteFileRev(noteKey: string): Promise<number> {
+  const doc = parseNoteFile(await noteFileContent(noteKey));
+  return readNoteMeta(doc!)!.rev;
+}
 
 // ---------- 测试工具 ----------
 
@@ -330,6 +406,8 @@ beforeEach(async () => {
     db.chatTopics.clear(),
     db.chatTurns.clear(),
     db.connectorSync.clear(),
+    db.noteIndex.clear(),
+    db.pendingNoteWrites.clear(),
   ]);
   await bg.browser.storage.local.clear();
   await bg.browser.storage.sync.clear();
@@ -352,6 +430,11 @@ beforeEach(async () => {
   control.playbackTime = 42;
   control.danmaku = { samples: [] };
   control.summarizeImpl = defaultSummarizeImpl();
+  control.fileMode = 'granted';
+  control.conflictAtSaveCall = 0;
+  control.saveNoteFileCalls = 0;
+  control.sentMessages = [];
+  buildNoteStore();
 });
 
 afterEach(() => {
@@ -781,11 +864,19 @@ describe('CHAT_PORT 契约', () => {
     expect(turns).toHaveLength(1);
     expect(turns[0].topicId).toBe(ready.topicId);
     expect(turns[0].noteWriteStatus).toBe('written');
-    // P1.3：CAS 路径真正写入了问答块
-    const written = port.events.find((e) => e.type === 'note-written') as { noteId: number };
-    const note = await getNote(written.noteId);
-    expect(note?.contentMd).toContain('课程答案');
-    expect(note?.rev).toBeGreaterThanOrEqual(2); // 创建 rev=1，CAS 追加后 +1
+    // P1.3：文件 CAS 路径真正写入了问答块
+    const noteKey = 'BV1chat-55-standard';
+    const written = port.events.find((e) => e.type === 'note-written') as {
+      noteKey?: string;
+    };
+    expect(written.noteKey).toBe(noteKey);
+    expect(await noteFileContent(noteKey)).toContain('课程答案');
+    expect(await noteFileRev(noteKey)).toBeGreaterThanOrEqual(2); // 创建 rev=1，追加后 +1
+    // 首次提问时还没有笔记文件：context-ready 明确告知省略摘录
+    const readyNote = (ready as { noteContext?: { excerptIncluded: boolean; reason?: string } })
+      .noteContext;
+    expect(readyNote?.excerptIncluded).toBe(false);
+    expect(readyNote?.reason).toContain('不存在');
   });
 
   it('chatUpdateTopicAnchor：立即把话题锚点改为当前播放进度', async () => {
@@ -923,37 +1014,23 @@ describe('CHAT_PORT 契约', () => {
     expect((await db.chatTurns.toArray())[0].status).toBe('error');
   });
 
-  it('P1.3：CAS 首次冲突（编辑器并发写入）→ 按最新行重放成功，note-written 照常', async () => {
-    let casCalls = 0;
-    control.saveNoteCASImpl = async (id, patch) => {
-      casCalls++;
-      const latest = await getNote(id);
-      if (casCalls === 1) throw new NoteRevConflict(latest!);
-      await db.notes.update(id, {
-        ...patch,
-        dirty: true,
-        updatedAt: Date.now(),
-        rev: (latest?.rev ?? 1) + 1,
-      });
-      return getNote(id);
-    };
+  it('P1.3：文件 CAS 首次冲突（编辑器并发写入）→ 读最新文件重放成功，note-written 照常', async () => {
+    // 第 2 次 saveNoteFile = 创建后的首次 CAS 追加；注入一次冲突后应自动重放
+    control.conflictAtSaveCall = 2;
     control.chatRounds = [{ deltas: ['重试后的答案'], outcome: OK_OUTCOME }];
     const port = connectPort(CHAT_PORT);
     ask(port, { clientRequestId: 'r-cas' });
     await waitForEvent(port, 'answer-done');
 
-    expect(casCalls).toBe(2);
+    expect(control.saveNoteFileCalls).toBe(3);
     const types = port.events.map((e) => e.type);
     expect(types).toContain('note-written');
     expect(types[types.length - 1]).toBe('answer-done');
-    const written = port.events.find((e) => e.type === 'note-written') as { noteId: number };
-    expect((await getNote(written.noteId))?.contentMd).toContain('重试后的答案');
+    expect(await noteFileContent('BV1chat-55-standard')).toContain('重试后的答案');
   });
 
   it('C2：笔记写入失败 → note-write-failed 仍在 answer-done 之前', async () => {
-    control.saveNoteCASImpl = async () => {
-      throw new Error('db down');
-    };
+    control.fileMode = 'io';
     control.chatRounds = [{ deltas: ['回答'], outcome: OK_OUTCOME }];
     const port = connectPort(CHAT_PORT);
     ask(port, { clientRequestId: 'r-fail' });
@@ -964,6 +1041,112 @@ describe('CHAT_PORT 契约', () => {
     expect(types.indexOf('note-write-failed')).toBeLessThan(types.indexOf('answer-done'));
     expect(types[types.length - 1]).toBe('answer-done');
     expect((await db.chatTurns.toArray())[0].noteWriteStatus).toBe('failed');
+  });
+});
+
+// ---------- 聊天读写笔记文件与 pending 队列（T9） ----------
+
+describe('聊天读写笔记文件与 pending 队列', () => {
+  beforeEach(async () => {
+    control.videoInfo = videoInfoFor('BV1chat', [
+      { cid: 55, page: 1, part: '导论', duration: 600 },
+    ]);
+    control.subtitle = subtitleResult();
+    control.page = { bvid: 'BV1chat', p: 1 };
+    await seedProfile();
+    startBg();
+  });
+
+  function seedFileNote(contentMd: string) {
+    return testNoteStore.create({
+      bvid: 'BV1chat',
+      cid: 55,
+      style: 'standard',
+      title: '操作系统课程',
+      videoTitle: '操作系统课程',
+      partTitle: '导论',
+      contentMd,
+      source: 'mixed',
+    });
+  }
+
+  it('笔记摘录从文件读取；权限失效时省略并提示，不读 Dexie 正文兜底', async () => {
+    await seedFileNote('# 文件笔记\n\nFILE_ONLY_正文');
+    await db.notes.add({
+      bvid: 'BV1chat',
+      cid: 55,
+      title: '旧笔记',
+      contentMd: 'DEXIE_ONLY_正文',
+      template: 'blank',
+      source: 'manual',
+      dirty: false,
+      rev: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    control.fileMode = 'needs-permission';
+
+    control.chatRounds = [{ deltas: ['答'], outcome: OK_OUTCOME }];
+    const port = connectPort(CHAT_PORT);
+    ask(port, { clientRequestId: 'r-ctx-denied' });
+    await waitForEvent(port, 'answer-done');
+
+    const ready = port.events[0] as {
+      noteContext?: { excerptIncluded: boolean; reason?: string };
+    };
+    expect(ready.noteContext?.excerptIncluded).toBe(false);
+    expect(ready.noteContext?.reason).toContain('读写权限已失效');
+    const prompt = JSON.stringify(control.chatCalls[0]?.messages ?? []);
+    expect(prompt).not.toContain('FILE_ONLY_正文');
+    expect(prompt).not.toContain('DEXIE_ONLY_正文');
+  });
+
+  it('读取文件成功时把文件正文作为笔记摘录发送', async () => {
+    await seedFileNote('FILE_EXCERPT_正文');
+
+    control.chatRounds = [{ deltas: ['答'], outcome: OK_OUTCOME }];
+    const port = connectPort(CHAT_PORT);
+    ask(port, { clientRequestId: 'r-ctx-ok' });
+    await waitForEvent(port, 'answer-done');
+
+    const ready = port.events[0] as { noteContext?: { excerptIncluded: boolean } };
+    expect(ready.noteContext?.excerptIncluded).toBe(true);
+    expect(JSON.stringify(control.chatCalls[0]?.messages ?? [])).toContain('FILE_EXCERPT_正文');
+  });
+
+  it('权限缺失时入队只存引用；恢复后 noteSaved 触发补写并清空', async () => {
+    control.fileMode = 'needs-permission';
+    control.chatRounds = [{ deltas: ['先存队列的答案'], outcome: OK_OUTCOME }];
+    const port = connectPort(CHAT_PORT);
+    ask(port, { clientRequestId: 'r-pending' });
+    await waitForEvent(port, 'answer-done');
+
+    const pendingEvent = port.events.find((e) => e.type === 'note-write-pending') as
+      | { pendingCount: number; noteKey: string }
+      | undefined;
+    expect(pendingEvent?.pendingCount).toBe(1);
+    expect(pendingEvent?.noteKey).toBe('BV1chat-55-standard');
+    expect((await db.chatTurns.toArray())[0].noteWriteStatus).toBe('pending');
+
+    const rows = await listPendingNoteWrites();
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows[0])).not.toContain('先存队列的答案');
+    expect(Object.keys(rows[0]).sort()).toEqual(
+      ['chatEntryId', 'createdAt', 'id', 'noteKey', 'turnId'].sort(),
+    );
+
+    // 目录恢复授权 → noteSaved 触发补写
+    control.fileMode = 'granted';
+    const resp = await new Promise((resolve) => {
+      for (const fn of bg.messageListeners) fn({ type: 'noteSaved', noteId: 0 }, {}, resolve);
+    });
+    expect(resp).toMatchObject({ ok: true });
+    await vi.waitFor(async () => {
+      expect(await listPendingNoteWrites()).toEqual([]);
+    });
+    expect((await db.chatTurns.toArray())[0].noteWriteStatus).toBe('written');
+    expect(await noteFileContent('BV1chat-55-standard')).toContain('先存队列的答案');
+    expect(control.sentMessages.some((m) => m.type === 'noteChanged')).toBe(true);
   });
 });
 

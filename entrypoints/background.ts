@@ -41,14 +41,9 @@ import {
   getCachedSummary,
   getLatestSummary,
   getPrefs,
-  listNotesByVideo,
-  createNote,
   loadAnalysisChunks,
   saveAnalysisChunk,
   clearAnalysisChunks,
-  saveNote,
-  saveNoteCAS,
-  NoteRevConflict,
   saveSubtitle,
   saveSummary,
   recordStudyEvent,
@@ -62,14 +57,11 @@ import {
   getLatestConnectorSync,
   getSttConfig,
   type ModelProfile,
-  type NoteRow,
   type SubtitleSource,
 } from '../lib/storage';
 import {
-  appendQaBlock,
   buildChatContext,
   buildChatMessages,
-  buildChatNoteInit,
   createTopic,
   decideSearchPlan,
   detectCompleteness,
@@ -83,18 +75,25 @@ import {
   listTopics,
   listTurnsByTopic,
   looksLikeToolUnsupported,
-  removeQaBlock,
   runBuiltinToolLoop,
   stripThinking,
   updateSession,
   updateTopic,
   updateTurn,
   webSearchToolsFor,
-  type ChatSession,
   type ChatSnapshot,
   type ChatTopic,
   type ChatTurn,
 } from '../lib/chat';
+import {
+  appendChatTurn,
+  chatNoteCreateInput,
+  flushPendingNoteWrites as flushChatNoteWrites,
+  readChatNote,
+  removeChatTurn,
+  type ChatNoteTarget,
+  type FlushPendingNoteWritesResult,
+} from '../lib/chat/chatNoteFile';
 import {
   summarize,
   isNoteStyle,
@@ -120,6 +119,16 @@ import {
   type FileServiceMessage,
 } from '../lib/notes/fileProtocol';
 import { sendFileRequest } from '../lib/notes/fileClient';
+import { getBackgroundNoteStore } from '../lib/notes/backgroundStore';
+import { makeNoteKey } from '../lib/notes/noteKey';
+import {
+  countPendingNoteWrites,
+  countPendingNoteWritesByNoteKey,
+  deletePendingNoteWrite,
+  enqueuePendingNoteWrite,
+  isDeferrableNoteWriteError,
+} from '../lib/notes/pendingWrites';
+import type { CreateNoteInput, NoteRecord } from '../lib/notes/types';
 
 function errorMessage(e: unknown): string {
   if (e instanceof LLMError) return e.userMessage;
@@ -291,114 +300,117 @@ async function getPlaybackTimeSnapshot(): Promise<number | null> {
 }
 
 /** Chat 写笔记后广播（Side Panel 用于刷新笔记视图） */
-function broadcastNoteChanged(noteId: number): void {
-  void browser.runtime.sendMessage({ type: 'noteChanged', noteId }).catch(() => {});
+function broadcastNoteChanged(ref: { noteId?: number; noteKey?: string } = {}): void {
+  void browser.runtime.sendMessage({ type: 'noteChanged', ...ref }).catch(() => {});
 }
 
-/** Chat 自动同步：按笔记 15s 防抖合并，避免每轮问答都触发远端整页替换（§5.6） */
-const chatSyncTimers = new Map<number, ReturnType<typeof setTimeout>>();
+function broadcastPendingDiscarded(count: number, message: string): void {
+  void browser.runtime
+    .sendMessage({ type: 'notePendingDiscarded', count, message })
+    .catch(() => {});
+}
 
-function scheduleChatSync(noteId: number): void {
-  const prev = chatSyncTimers.get(noteId);
-  if (prev) clearTimeout(prev);
-  chatSyncTimers.set(
-    noteId,
-    setTimeout(() => {
-      chatSyncTimers.delete(noteId);
-      void maybeAutoSync(noteId).catch(() => {});
-    }, 15_000),
+/** 当前分P标题（多P时才带 P 序号） */
+function partLabelOf(ctx: VideoContextInfo): string | undefined {
+  const page = ctx.pages[ctx.p - 1];
+  return ctx.pages.length > 1 && page ? `P${ctx.p} ${page.part}` : undefined;
+}
+
+function chatCreateInputOf(ctx: VideoContextInfo, style: NoteStyle): CreateNoteInput {
+  const partTitle = partLabelOf(ctx);
+  return chatNoteCreateInput(
+    { bvid: ctx.bvid, cid: ctx.cid, style },
+    {
+      title: ctx.title,
+      ...(partTitle !== undefined ? { partTitle } : {}),
+      owner: ctx.owner,
+      cover: ctx.cover,
+      duration: ctx.duration,
+      url: `https://www.bilibili.com/video/${ctx.bvid}${ctx.p > 1 ? `?p=${ctx.p}` : ''}`,
+    },
   );
 }
 
 /**
- * 解析当前 cid 的目标笔记（§10 决策：每 cid 一份，取该 cid 最新笔记；
- * 没有则自动创建 source=mixed 学习笔记）。成功后回写 session.targetNoteId。
+ * 完整回答写入笔记文件：读当前正文 → 幂等追加问答块 → 文件 CAS 写回。
+ * 失败关闭：权限/目录不可用抛给调用方（由它入 pending 队列），不回退 Dexie。
  */
-async function resolveTargetNote(
-  session: ChatSession,
-  ctx: VideoContextInfo,
-): Promise<NoteRow> {
-  if (session.targetNoteId) {
-    const n = await getNote(session.targetNoteId);
-    if (n) return n;
-  }
-  // 每门课只对应一份笔记：优先 AI/混合笔记，手动笔记不抢占
-  const hit = (await listNotesByVideo(session.bvid)).find(
-    (n) => n.cid === session.cid && n.source !== 'manual',
-  );
-  if (hit) {
-    await updateSession(session.id, { targetNoteId: hit.id });
-    return hit;
-  }
-  const page = ctx.pages[ctx.p - 1];
-  const partLabel = ctx.pages.length > 1 && page ? `P${ctx.p} ${page.part}` : undefined;
-  const note = await createNote({
-    bvid: session.bvid,
-    cid: session.cid,
-    title: partLabel ? `${ctx.title} · ${partLabel}` : ctx.title,
-    contentMd: buildChatNoteInit({
-      videoTitle: ctx.title,
-      partLabel,
-      owner: ctx.owner,
-      url: `https://www.bilibili.com/video/${ctx.bvid}${ctx.p > 1 ? `?p=${ctx.p}` : ''}`,
-      generatedAt: new Date(),
-    }),
-    source: 'mixed',
-  });
-  await updateSession(session.id, { targetNoteId: note.id });
-  return note;
-}
-
-/** 完整回答写入本地课程笔记：读最新行 → 幂等追加问答块（§5.6）→ CAS 写回；
- *  与编辑器并发冲突时按最新行重放（appendQaBlock 按 chatEntryId 幂等），最多 3 次。
- *  成功后广播 + 防抖同步 */
 async function appendTurnToNote(
-  session: ChatSession,
   turn: ChatTurn,
   ctx: VideoContextInfo,
-): Promise<NoteRow> {
-  const target = await resolveTargetNote(session, ctx);
-  const MAX_ATTEMPTS = 3;
-  for (let attempt = 1; ; attempt++) {
-    const latest = await getNote(target.id!);
-    if (!latest) throw new Error('目标笔记不存在');
-    const contentMd = appendQaBlock(latest.contentMd, {
-      chatEntryId: turn.id,
-      anchorTime: turn.anchorTime,
-      question: turn.question,
-      answerMd: turn.answerMd,
-    });
-    try {
-      const saved = await saveNoteCAS(latest.id!, { contentMd }, latest.rev ?? 1);
-      await updateTurn(turn.id, { noteWriteStatus: 'written', noteEntryId: turn.id });
-      broadcastNoteChanged(saved.id!);
-      scheduleChatSync(saved.id!);
-      return saved;
-    } catch (e) {
-      // 版本冲突：编辑器同期有写入 → 读冲突方给的最新行重放；块级幂等保证不产生重复块
-      if (e instanceof NoteRevConflict && attempt < MAX_ATTEMPTS) continue;
-      throw e;
-    }
-  }
+): Promise<{ note: NoteRecord; noteKey: string }> {
+  const style = turn.noteStyle ?? 'standard';
+  const noteKey = turn.noteKey ?? makeNoteKey({ bvid: ctx.bvid, cid: ctx.cid, style });
+  const note = await appendChatTurn(getBackgroundNoteStore(), {
+    turn,
+    noteKey,
+    createInput: chatCreateInputOf(ctx, style),
+  });
+  return { note, noteKey };
 }
 
-/** 撤销 / 不记录：只移除该 chatEntryId 的标记块（不动同期手工编辑），再广播 + 防抖同步 */
+/** 撤销 / 不记录：只移除该 chatEntryId 的标记块，并清掉可能存在的待写队列行 */
 async function removeTurnFromNote(turnId: string, status: 'undone' | 'skipped'): Promise<void> {
   const turn = await getTurn(turnId);
   if (!turn) throw new Error('问答不存在');
-  if (turn.noteWriteStatus === 'written') {
-    const topic = await getTopic(turn.topicId);
-    const session = topic ? await getSession(topic.sessionId) : undefined;
-    const note = session?.targetNoteId ? await getNote(session.targetNoteId) : undefined;
-    if (note?.id) {
-      await saveNote(note.id, {
-        contentMd: removeQaBlock(note.contentMd, turn.noteEntryId ?? turn.id),
-      });
-      broadcastNoteChanged(note.id);
-      scheduleChatSync(note.id);
-    }
+  const noteKey = turn.noteKey ?? (await noteKeyForTurn(turn));
+  await deletePendingNoteWrite(turn.id);
+  if (turn.noteEntryId) await deletePendingNoteWrite(turn.noteEntryId);
+  if (turn.noteWriteStatus === 'written' && noteKey) {
+    await removeChatTurn(getBackgroundNoteStore(), noteKey, turn.noteEntryId ?? turn.id);
   }
+  if (noteKey) broadcastNoteChanged({ noteKey });
   await updateTurn(turnId, { noteWriteStatus: status });
+}
+
+/** 旧轮次没记 noteKey 时，从所属会话推导（撤销/重新记录兼容） */
+async function noteKeyForTurn(turn: ChatTurn): Promise<string | undefined> {
+  const topic = await getTopic(turn.topicId);
+  const session = topic ? await getSession(topic.sessionId) : undefined;
+  if (!session) return undefined;
+  return makeNoteKey({
+    bvid: session.bvid,
+    cid: session.cid,
+    style: turn.noteStyle ?? 'standard',
+  });
+}
+
+async function createInputForNoteKey(target: ChatNoteTarget): Promise<CreateNoteInput | undefined> {
+  const video = await db.videos.get(target.bvid);
+  if (!video) return undefined;
+  const index = video.parts.findIndex((p) => p.cid === target.cid);
+  const part = index >= 0 ? video.parts[index] : undefined;
+  const partTitle = video.parts.length > 1 && part ? `P${index + 1} ${part.part}` : undefined;
+  return chatNoteCreateInput(target, {
+    title: video.title,
+    ...(partTitle !== undefined ? { partTitle } : {}),
+    owner: video.owner,
+    cover: video.cover,
+    duration: video.duration,
+    url: `https://www.bilibili.com/video/${video.bvid}${index > 0 ? `?p=${index + 1}` : ''}`,
+  });
+}
+
+let pendingFlush: Promise<FlushPendingNoteWritesResult> | null = null;
+
+/** 补写待写队列（目录恢复授权 / noteSaved / 后台启动）；同一时刻只跑一轮 */
+function flushPendingNoteWrites(): Promise<FlushPendingNoteWritesResult> {
+  pendingFlush ??= flushChatNoteWrites({
+    store: getBackgroundNoteStore(),
+    getTurn,
+    resolveCreateInput: createInputForNoteKey,
+    onWritten: async (row) => {
+      await updateTurn(row.turnId, {
+        noteWriteStatus: 'written',
+        noteEntryId: row.chatEntryId,
+      });
+      broadcastNoteChanged({ noteKey: row.noteKey });
+    },
+    onDiscarded: (_row, message) => broadcastPendingDiscarded(1, message),
+  }).finally(() => {
+    pendingFlush = null;
+  });
+  return pendingFlush;
 }
 
 /** 强制联网不可用的硬错误文案（§5.4 强制语义：不降级为仅课程，明确告知无法启用） */
@@ -406,7 +418,7 @@ function forceWebSearchUnsupportedMessage(profile: ModelProfile): string {
   return `当前配置的模型（${profile.name}/${profile.defaultModel}）不支持联网搜索，无法启用强制联网。可换用支持联网的模型（如 Kimi），或改用「仅课程」/「自动拓展」。`;
 }
 
-/** Chat ask 全流程（§6 状态链：准备上下文 → 流式回答 → 保存 Turn → 写笔记 → 触发同步） */
+/** Chat ask 全流程（§6 状态链：准备上下文 → 流式回答 → 保存 Turn → 写笔记文件，权限缺失则入 pending） */
 async function handleChatAsk(
   port: Browser.runtime.Port,
   msg: Extract<ChatPortMsg, { type: 'ask' }>,
@@ -430,18 +442,21 @@ async function handleChatAsk(
       }
       emit({ type: 'answer-delta', seq: 0, delta: dup.answerMd });
       // C2：回放同样遵守「笔记结果在 answer-done 之前，answer-done 永远最后」
-      if (dup.noteWriteStatus === 'written') {
-        const topic = await getTopic(dup.topicId);
-        const session = topic ? await getSession(topic.sessionId) : undefined;
-        const note = session?.targetNoteId ? await getNote(session.targetNoteId) : undefined;
-        if (note?.id) {
-          emit({
-            type: 'note-written',
-            noteId: note.id,
-            noteTitle: note.title,
-            chatEntryId: dup.noteEntryId ?? dup.id,
-          });
-        }
+      if (dup.noteWriteStatus === 'written' && dup.noteKey) {
+        const indexed = await db.noteIndex.get(dup.noteKey);
+        emit({
+          type: 'note-written',
+          noteKey: dup.noteKey,
+          noteTitle: indexed?.title ?? '',
+          chatEntryId: dup.noteEntryId ?? dup.id,
+        });
+      } else if (dup.noteWriteStatus === 'pending' && dup.noteKey) {
+        emit({
+          type: 'note-write-pending',
+          turnId: dup.id,
+          noteKey: dup.noteKey,
+          pendingCount: await countPendingNoteWrites(dup.noteKey),
+        });
       }
       emit({ type: 'answer-done', turnId: dup.id, status: 'done' });
       return;
@@ -481,6 +496,9 @@ async function handleChatAsk(
     }
     const anchorTime = topic.anchorTime;
     const anchoredSnapshot: ChatSnapshot = { ...snapshot, playbackTime: anchorTime };
+    // 聊天目标笔记 = 当前分P + 当前笔记风格（noteKey 是文件身份）
+    const noteStyle: NoteStyle = isNoteStyle(msg.style) ? msg.style : 'standard';
+    const noteKey = makeNoteKey({ bvid: ctx.bvid, cid: ctx.cid, style: noteStyle });
 
     // 3. 上下文组装（字幕缓存优先，缺则拉一次；§5.3 预算由 prompt 层控制）
     let cues = (await getCachedSubtitle(ctx.bvid, ctx.cid))?.cues;
@@ -504,9 +522,10 @@ async function handleChatAsk(
     }
     const analysis =
       (await getLatestSummary(ctx.bvid, ctx.cid, msg.style))?.result ?? null;
-    const noteForCtx =
-      (session.targetNoteId ? await getNote(session.targetNoteId) : undefined) ??
-      (await listNotesByVideo(ctx.bvid)).find((n) => n.cid === ctx.cid);
+    // 笔记摘录从文件读取；权限/目录/文件缺失时省略并明确告知（不做 Dexie 正文兜底）
+    const noteRead = prefs.privacySendNoteExcerpt
+      ? await readChatNote(getBackgroundNoteStore(), noteKey)
+      : {};
     const recentTurns = (await listTurnsByTopic(topic.id))
       .filter((t) => t.status === 'done')
       .slice(-6)
@@ -515,7 +534,7 @@ async function handleChatAsk(
       snapshot: anchoredSnapshot,
       cues,
       analysis,
-      noteContent: noteForCtx?.contentMd,
+      noteContent: noteRead.content,
       recentTurns,
       // 数据边界（ABC 混合 · A 默认）：设置页逐源开关控制发给模型的内容
       privacy: {
@@ -529,6 +548,17 @@ async function handleChatAsk(
       snapshot: anchoredSnapshot,
       completeness: chatCtx.completeness,
       topicId: topic.id,
+      ...(prefs.privacySendNoteExcerpt
+        ? {
+            noteContext: {
+              noteKey,
+              excerptIncluded: noteRead.content !== undefined,
+              ...(noteRead.unavailableReason !== undefined
+                ? { reason: noteRead.unavailableReason }
+                : {}),
+            },
+          }
+        : {}),
     });
 
     const profile = await getActiveProfile();
@@ -561,6 +591,8 @@ async function handleChatAsk(
         anchorTime,
         status: 'streaming',
         noteWriteStatus: 'pending',
+        noteKey,
+        noteStyle,
       });
     } catch {
       emit({ type: 'error', message: '该问题已提交过，请勿重复发送' });
@@ -671,18 +703,42 @@ async function handleChatAsk(
     // C2：先出笔记写入结果（成功 / 失败 / 跳过无事件），answer-done 永远最后
     if (prefs.chatAutoRecord && session.autoRecord) {
       try {
-        const note = await appendTurnToNote(session, { ...turn, answerMd: finalAnswer }, ctx);
+        const { note, noteKey: writtenKey } = await appendTurnToNote(
+          { ...turn, answerMd: finalAnswer },
+          ctx,
+        );
+        await updateTurn(turn.id, { noteWriteStatus: 'written', noteEntryId: turn.id });
+        broadcastNoteChanged({ noteKey: writtenKey });
         emit({
           type: 'note-written',
-          noteId: note.id!,
+          ...(note.id !== undefined ? { noteId: note.id } : {}),
+          noteKey: writtenKey,
           noteTitle: note.title,
           chatEntryId: turn.id,
         });
       } catch (e) {
-        // 笔记写入失败：已完成的回答保留，状态分离（§9.11）
-        const message = errorMessage(e);
-        await updateTurn(turn.id, { noteWriteStatus: 'failed', error: message });
-        emit({ type: 'note-write-failed', turnId: turn.id, message });
+        if (isDeferrableNoteWriteError(e)) {
+          // 目录/权限不可用：回答已保留，先入队等恢复后补写（不回退 Dexie）
+          await enqueuePendingNoteWrite({
+            noteKey,
+            chatEntryId: turn.id,
+            turnId: turn.id,
+          });
+          await updateTurn(turn.id, { noteWriteStatus: 'pending' });
+          emit({
+            type: 'note-write-pending',
+            turnId: turn.id,
+            noteKey,
+            pendingCount: await countPendingNoteWrites(noteKey),
+          });
+          // 笔记页按 noteKey 显示待写入数量
+          broadcastNoteChanged({ noteKey });
+        } else {
+          // 笔记写入失败：已完成的回答保留，状态分离（§9.11）
+          const message = errorMessage(e);
+          await updateTurn(turn.id, { noteWriteStatus: 'failed', error: message });
+          emit({ type: 'note-write-failed', turnId: turn.id, message });
+        }
       }
     } else {
       await updateTurn(turn.id, { noteWriteStatus: 'skipped' });
@@ -1181,6 +1237,8 @@ export default defineBackground(() => {
 
   // P2：同步防抖/队列只在内存 —— SW 重启后恢复：syncing 归位 pending，pending/error 重新入队
   void rehydrateSyncQueue().catch(() => {});
+  // pending 待写队列：SW 启动时尝试补写（权限已恢复则直接落盘）
+  void flushPendingNoteWrites().catch(() => {});
 
   browser.runtime.onMessage.addListener((msg: BgRequest | FileServiceMessage, _sender, sendResponse) => {
     // 发给 offscreen 文件服务的消息不归 background 处理（避免抢答）
@@ -1338,7 +1396,13 @@ export default defineBackground(() => {
           }
           case 'noteSaved': {
             await maybeAutoSync(msg.noteId);
+            // 目录权限已恢复 / 面板保存成功：尝试补写待写队列
+            await flushPendingNoteWrites();
             sendResponse({ ok: true, data: null });
+            return;
+          }
+          case 'flushPendingNoteWrites': {
+            sendResponse({ ok: true, data: await flushPendingNoteWrites() });
             return;
           }
           case 'getAnalysisJob': {
@@ -1364,6 +1428,7 @@ export default defineBackground(() => {
               topics,
               turnsByTopic,
               completeness: detectCompleteness(sub?.cues, summary?.result ?? null),
+              pendingNoteWriteCounts: await countPendingNoteWritesByNoteKey(),
             };
             sendResponse({ ok: true, data: payload });
             return;
@@ -1405,8 +1470,18 @@ export default defineBackground(() => {
             if (ctx.bvid !== session.bvid || ctx.cid !== session.cid) {
               throw new Error('请先切换到该问答所属的课程视频，再重新记录');
             }
-            const note = await appendTurnToNote(session, turn, ctx);
-            sendResponse({ ok: true, data: { noteId: note.id, noteTitle: note.title } });
+            const { note, noteKey } = await appendTurnToNote(turn, ctx);
+            await deletePendingNoteWrite(turn.id);
+            await updateTurn(turn.id, { noteWriteStatus: 'written', noteEntryId: turn.id });
+            broadcastNoteChanged({ noteKey });
+            sendResponse({
+              ok: true,
+              data: {
+                ...(note.id !== undefined ? { noteId: note.id } : {}),
+                noteKey,
+                noteTitle: note.title,
+              },
+            });
             return;
           }
           case 'chatSetAutoRecord': {

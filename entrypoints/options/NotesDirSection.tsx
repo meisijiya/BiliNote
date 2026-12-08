@@ -3,6 +3,7 @@
  * 只展示 handle.name，不展示绝对路径；未授权/不可用时明确说明当前无法写入笔记。
  */
 import { useCallback, useEffect, useState } from 'react';
+import { browser } from 'wxt/browser';
 import { Badge, Button, Card, SectionTitle } from '../../components/ui';
 import { NotebookPenIcon } from '../../components/icons';
 import NoteMigrationPanel from '../../components/NoteMigrationPanel';
@@ -17,6 +18,11 @@ import {
   type BindingState,
   type BindingStatus,
 } from '../../lib/notes/bindingDir';
+
+/** 目录恢复授权/重新绑定后：请后台补写因权限缺失而排队的聊天问答 */
+function triggerPendingFlush(): void {
+  void browser.runtime.sendMessage({ type: 'flushPendingNoteWrites' }).catch(() => {});
+}
 
 const STATE_LABEL: Record<BindingState, string> = {
   unconfigured: '未配置',
@@ -78,6 +84,7 @@ export default function NotesDirSection() {
       setStatus(next);
       if (canWriteNotes(next.state)) {
         await saveBindingDir(handle);
+        triggerPendingFlush();
         setMessage({
           kind: 'ok',
           text: `已绑定「${handle.name}」，笔记将保存到其中的 BiliNote/ 子目录`,
@@ -104,9 +111,13 @@ export default function NotesDirSection() {
       }
       const next = await requestBindingPermission(row.handle);
       setStatus(next);
+      if (canWriteNotes(next.state)) triggerPendingFlush();
       setMessage(
         canWriteNotes(next.state)
-          ? { kind: 'ok', text: '已重新获得目录读写权限' }
+          ? {
+              kind: 'ok',
+              text: '已重新获得目录读写权限，未落盘的问答会自动补写',
+            }
           : { kind: 'err', text: stateHint(next) },
       );
     } catch (e) {

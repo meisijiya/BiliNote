@@ -61,6 +61,10 @@ import {
   type NoteRef,
 } from '../../lib/notes';
 import {
+  countPendingNoteWritesByNoteKey,
+  type PendingNoteWriteCounts,
+} from '../../lib/notes/pendingWrites';
+import {
   ANALYZE_PORT,
   type AnalyzePortEvent,
   type ChatStatePayload,
@@ -111,6 +115,14 @@ function completenessBadge(c: Completeness): { text: string; tone: BadgeTone } {
     default:
       return { text: '无字幕', tone: 'danger' };
   }
+}
+
+/** 一组笔记的待写入总数（聊天因权限缺失尚未落盘的问答） */
+function pendingCountOfNotes(
+  notes: { noteKey: string }[],
+  counts: PendingNoteWriteCounts,
+): number {
+  return notes.reduce((sum, note) => sum + (counts[note.noteKey] ?? 0), 0);
 }
 
 interface ProgressState {
@@ -233,6 +245,8 @@ export default function App() {
 
   // ---- 笔记（F-05）----
   const [notes, setNotes] = useState<NoteRecord[]>([]);
+  /** noteKey → 待补写数量（聊天回答因权限缺失暂未落盘） */
+  const [pendingWriteCounts, setPendingWriteCounts] = useState<PendingNoteWriteCounts>({});
   const [noteAccess, setNoteAccess] = useState<NoteAccess | null>(null);
   const [activeNoteKey, setActiveNoteKey] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -692,6 +706,7 @@ export default function App() {
       setNoteAccess(access);
       const rows = await noteStore.list({ bvid });
       setNotes(rows);
+      void countPendingNoteWritesByNoteKey().then(setPendingWriteCounts).catch(() => {});
       return rows;
     } catch {
       /* 目录/IndexedDB 未就绪 */
@@ -708,6 +723,7 @@ export default function App() {
       setNoteAccess(await resolveNoteAccess());
       const rows = await noteStore.list();
       setAllNotes(rows);
+      void countPendingNoteWritesByNoteKey().then(setPendingWriteCounts).catch(() => {});
       return rows;
     } catch {
       setAllNotes([]);
@@ -926,7 +942,17 @@ export default function App() {
   // Chat 写笔记广播：笔记未在编辑时跟随刷新；正在编辑则草稿优先（§9.13 并发两份都保留）
   useEffect(() => {
     const listener = (msg: unknown) => {
-      const m = msg as { type?: string; noteId?: number };
+      const m = msg as { type?: string; noteId?: number; message?: string };
+      if (m?.type === 'notePendingDiscarded') {
+        // pending 队列里对应的聊天轮次已删除：明确告知，不静默丢弃
+        setSaveToast({
+          text: m.message ?? '有聊天问答已删除，待写入笔记的内容已丢弃',
+          tone: 'error',
+        });
+        if (saveToastTimer.current) clearTimeout(saveToastTimer.current);
+        saveToastTimer.current = setTimeout(() => setSaveToast(null), 3500);
+        return;
+      }
       if (m?.type !== 'noteChanged') return;
       const c = ctxRef.current;
       if (c) void loadNotes(c.bvid);
@@ -2151,6 +2177,11 @@ export default function App() {
                       ? '编辑中…（停止输入 1 秒后自动保存）'
                       : '已自动保存'}
               </p>
+              {(pendingWriteCounts[activeNote.noteKey] ?? 0) > 0 && (
+                <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                  有 {pendingWriteCounts[activeNote.noteKey]} 条聊天问答未落盘，恢复目录权限后会自动补写
+                </p>
+              )}
             </Card>
           ) : (
             /* 卡片列表：按视频聚合；标题搜索固定在笔记页顶部 */
@@ -2274,6 +2305,9 @@ export default function App() {
                         </span>
                         <span className="mt-0.5 block text-[11px] text-ink-3 dark:text-ink-3-dark tnum">
                           最近更新 {new Date(card.updatedAt).toLocaleString('zh-CN')}
+                          {pendingCountOfNotes(card.notes, pendingWriteCounts) > 0
+                            ? ` · 待写入 ${pendingCountOfNotes(card.notes, pendingWriteCounts)} 条`
+                            : ''}
                         </span>
                       </span>
                     </button>

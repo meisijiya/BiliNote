@@ -59,6 +59,8 @@ export type BgRequest =
   | { type: 'connectorList' }
   | { type: 'connectorSyncStatus'; noteId: number }
   | { type: 'noteSaved'; noteId: number }
+  /** 目录恢复授权后手动触发 pending 队列补写（设置页重新授权/绑定成功后发） */
+  | { type: 'flushPendingNoteWrites' }
   /** 面板发起的文件服务请求：由 background 确保 offscreen 存在并转发 */
   | { type: 'fileRequest'; request: FileServiceRequest }
   | { type: 'chatGetState'; bvid: string; cid: number }
@@ -72,7 +74,10 @@ export type BgRequest =
   | { type: 'getAnalysisJob'; bvid: string; p: number; style?: NoteStyle };
 
 /** Background → Side Panel 广播（无 sendResponse） */
-export type BgBroadcast = { type: 'noteChanged'; noteId: number };
+export type BgBroadcast =
+  | { type: 'noteChanged'; noteId?: number; noteKey?: string }
+  /** pending 队列里无法补写的轮次已丢弃（聊天轮次被删除），面板据此提示 */
+  | { type: 'notePendingDiscarded'; count: number; message: string };
 
 export type BgResponse<T> =
   | { ok: true; data: T }
@@ -165,13 +170,33 @@ export type ChatPortEvent =
       completeness: Completeness;
       /** 本轮实际采用的话题（传入的 stale/跨课程 topicId 会被忽略并新建，UI 以此为准） */
       topicId: string;
+      /**
+       * 笔记摘录读取结果（T9）：读文件失败时 excerptIncluded=false + reason，
+       * UI 明确提示上下文不完整；不做 Dexie 正文兜底。隐私开关关闭时缺省。
+       */
+      noteContext?: { noteKey: string; excerptIncluded: boolean; reason?: string };
     }
   | { type: 'tool-start'; kind: 'web_search'; provider: string }
   | { type: 'tool-done'; kind: 'web_search' }
   | { type: 'tool-failed'; kind: 'web_search'; message: string }
   | { type: 'answer-delta'; seq: number; delta: string }
   | { type: 'answer-done'; turnId: string; status: 'done' | 'cancelled' }
-  | { type: 'note-written'; noteId: number; noteTitle: string; chatEntryId: string }
+  | {
+      type: 'note-written';
+      /** 文件化笔记没有 Dexie 行号；旧调用方仍可只读 noteId */
+      noteId?: number;
+      /** 文件化后的笔记身份（打开笔记页用） */
+      noteKey?: string;
+      noteTitle: string;
+      chatEntryId: string;
+    }
+  /** 目录/权限不可用：回答已保留，问答块进入 pending 队列等恢复后补写 */
+  | {
+      type: 'note-write-pending';
+      turnId: string;
+      noteKey: string;
+      pendingCount: number;
+    }
   | { type: 'note-write-failed'; turnId: string; message: string }
   | { type: 'error'; message: string };
 
@@ -183,4 +208,6 @@ export interface ChatStatePayload {
   turnsByTopic: Record<string, ChatTurn[]>;
   /** 当前 cid 的上下文完整度（完整分析 / 局部字幕 / 无字幕） */
   completeness: Completeness;
+  /** noteKey → 待补写数量（笔记页/聊天页显示「未落盘，待写入 N 条」） */
+  pendingNoteWriteCounts: Record<string, number>;
 }
