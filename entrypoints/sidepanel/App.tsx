@@ -953,6 +953,10 @@ export default function App() {
     async (ref?: NoteRef) => {
       await flushDraft();
       setActiveTab('notes');
+      if (noteConflictRef.current) {
+        setNoteNotice('当前笔记存在文件冲突：请先选择「重新加载文件」或「用我的版本覆盖」');
+        return;
+      }
       if (ref === undefined) return;
       const c = ctxRef.current;
       const rows = c ? await loadNotes(c.bvid) : await loadAllNotes();
@@ -1016,6 +1020,10 @@ export default function App() {
 
   const selectNote = async (note: NoteRecord) => {
     if (note.noteKey === activeNoteKey) return;
+    if (noteConflictRef.current) {
+      setNoteNotice('当前笔记存在文件冲突：请先选择「重新加载文件」或「用我的版本覆盖」');
+      return;
+    }
     await flushDraft();
     // 折叠/切换期间后台可能追加了问答：以库里最新内容为准，列表行可能是旧快照
     const fresh = await noteStore.get(note.noteKey);
@@ -1216,6 +1224,10 @@ export default function App() {
 
   /** 全页详情返回列表：先落盘，再按当前上下文刷新卡片数据 */
   const closeNoteDetail = () => {
+    if (noteConflictRef.current) {
+      setNoteNotice('当前笔记存在文件冲突：请先选择「重新加载文件」或「用我的版本覆盖」');
+      return;
+    }
     void (async () => {
       await flushDraft();
       if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
