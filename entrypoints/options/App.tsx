@@ -38,6 +38,7 @@ import { NOTE_STYLES, type NoteStyle } from '../../lib/summarize';
 import type { ReasoningEffort } from '../../lib/llm';
 import { insecureHttpError, originPattern } from '../../lib/host-permissions';
 import ConnectorsSection from './ConnectorsSection';
+import NotesDirSection from './NotesDirSection';
 
 interface FormState {
   id: string | null;
@@ -52,6 +53,7 @@ interface FormState {
 const SECTIONS = [
   { id: 'sec-model', label: '模型服务' },
   { id: 'sec-connectors', label: '知识库连接' },
+  { id: 'sec-notes', label: '笔记目录' },
   { id: 'sec-enhance', label: '分析增强' },
   { id: 'sec-chat', label: 'AI 答疑' },
   { id: 'sec-privacy', label: '数据边界' },
@@ -726,6 +728,10 @@ export default function App() {
 
         <section id="sec-connectors" className="scroll-mt-8">
           <ConnectorsSection />
+        </section>
+
+        <section id="sec-notes" className="scroll-mt-8">
+          <NotesDirSection />
         </section>
 
         <section id="sec-enhance" className="scroll-mt-8">
