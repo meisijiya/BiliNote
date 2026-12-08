@@ -9,6 +9,11 @@ import type {
   FileService,
   SaveNoteFileInput,
   SaveNoteFileResult,
+  TrashCleanupResult,
+  TrashFsEntry,
+  TrashNoteInput,
+  TrashNoteResult,
+  TrashRestoreResult,
 } from './fileService';
 import type { FileServiceRequest } from './fileProtocol';
 
@@ -44,6 +49,33 @@ export function createBackgroundFileService(
         path,
         ...(options.recursive !== undefined ? { recursive: options.recursive } : {}),
       });
+    },
+
+    trashNote(input: TrashNoteInput): Promise<TrashNoteResult> {
+      return send<TrashNoteResult>({
+        op: 'trashNote',
+        path: input.path,
+        ...(input.blocksPath !== undefined ? { blocksPath: input.blocksPath } : {}),
+        ...(input.historyPath !== undefined ? { historyPath: input.historyPath } : {}),
+        noteKey: input.noteKey,
+        deletedAt: input.deletedAt,
+      });
+    },
+
+    listTrash(): Promise<TrashFsEntry[]> {
+      return send<TrashFsEntry[]>({ op: 'listTrash' });
+    },
+
+    restoreTrashEntry(entryName: string): Promise<TrashRestoreResult> {
+      return send<TrashRestoreResult>({ op: 'restoreTrash', entryName });
+    },
+
+    async purgeTrashEntry(entryName: string): Promise<void> {
+      await send<null>({ op: 'purgeTrash', entryName });
+    },
+
+    cleanupTrash(options: { before: number }): Promise<TrashCleanupResult> {
+      return send<TrashCleanupResult>({ op: 'cleanupTrash', before: options.before });
     },
 
     async whenIdle(): Promise<void> {

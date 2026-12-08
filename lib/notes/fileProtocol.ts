@@ -14,6 +14,10 @@ import {
   type FileService,
   type FileServiceErrorCode,
   type SaveNoteFileResult,
+  type TrashCleanupResult,
+  type TrashFsEntry,
+  type TrashNoteResult,
+  type TrashRestoreResult,
 } from './fileService';
 import type { NoteSource, NoteTemplate } from './types';
 import { type NoteFrontmatterMeta } from './frontmatter';
@@ -36,7 +40,19 @@ export type FileServiceRequest =
       force?: boolean;
     }
   | { op: 'list'; path?: FilePath; depth?: number }
-  | { op: 'remove'; path: FilePath; recursive?: boolean };
+  | { op: 'remove'; path: FilePath; recursive?: boolean }
+  | {
+      op: 'trashNote';
+      path: FilePath;
+      blocksPath?: FilePath;
+      historyPath?: FilePath;
+      noteKey: string;
+      deletedAt: number;
+    }
+  | { op: 'listTrash' }
+  | { op: 'restoreTrash'; entryName: string }
+  | { op: 'purgeTrash'; entryName: string }
+  | { op: 'cleanupTrash'; before: number };
 
 export interface FileServiceMessage {
   target: typeof OFFSCREEN_TARGET;
@@ -268,6 +284,51 @@ async function executeRequest(
       await service.remove(raw.path, { recursive: recursive ?? false });
       return null;
     }
+    case 'trashNote': {
+      if (!('path' in raw) || !isFilePath(raw.path)) {
+        throw invalidRequest('trashNote 缺少合法路径');
+      }
+      if (!('noteKey' in raw) || typeof raw.noteKey !== 'string' || raw.noteKey === '') {
+        throw invalidRequest('trashNote 缺少 noteKey');
+      }
+      if (
+        !('deletedAt' in raw) ||
+        typeof raw.deletedAt !== 'number' ||
+        !Number.isFinite(raw.deletedAt)
+      ) {
+        throw invalidRequest('trashNote 的 deletedAt 必须是数字');
+      }
+      const blocksPath = optionalFilePath('blocksPath' in raw ? raw.blocksPath : undefined);
+      const historyPath = optionalFilePath('historyPath' in raw ? raw.historyPath : undefined);
+      return service.trashNote({
+        path: raw.path,
+        ...(blocksPath !== undefined ? { blocksPath } : {}),
+        ...(historyPath !== undefined ? { historyPath } : {}),
+        noteKey: raw.noteKey,
+        deletedAt: raw.deletedAt,
+      });
+    }
+    case 'listTrash':
+      return service.listTrash();
+    case 'restoreTrash': {
+      if (!('entryName' in raw) || typeof raw.entryName !== 'string') {
+        throw invalidRequest('restoreTrash 缺少 entryName');
+      }
+      return service.restoreTrashEntry(raw.entryName);
+    }
+    case 'purgeTrash': {
+      if (!('entryName' in raw) || typeof raw.entryName !== 'string') {
+        throw invalidRequest('purgeTrash 缺少 entryName');
+      }
+      await service.purgeTrashEntry(raw.entryName);
+      return null;
+    }
+    case 'cleanupTrash': {
+      if (!('before' in raw) || typeof raw.before !== 'number' || !Number.isFinite(raw.before)) {
+        throw invalidRequest('cleanupTrash 的 before 必须是数字');
+      }
+      return service.cleanupTrash({ before: raw.before });
+    }
     default:
       throw invalidRequest(`不支持的文件操作：${String(raw.op)}`);
   }
@@ -313,4 +374,11 @@ export async function handleFileServiceMessage(
 }
 
 /** 供 offscreen 文档直接复用的响应数据联合 */
-export type FileServiceData = string | FileEntry[] | null;
+export type FileServiceData =
+  | string
+  | FileEntry[]
+  | TrashFsEntry[]
+  | TrashNoteResult
+  | TrashRestoreResult
+  | TrashCleanupResult
+  | null;

@@ -22,6 +22,7 @@ import {
   serializeBlocksSidecar,
 } from './blocksSidecar';
 import { computeContentHash } from './contentHash';
+import { TRASH_DIR } from './history';
 import {
   historyBlocksName,
   historyDirectoryPath,
@@ -47,8 +48,20 @@ export type FileServiceErrorCode =
   | 'unsupported'
   | 'invalid-request'
   | 'conflict'
+  | 'already-exists'
   | 'io'
   | 'offscreen-unavailable';
+
+/** 解析回收站条目名；不是 `<数字时间戳>-<noteKey>` 形状时返回 undefined */
+export function parseTrashEntryName(
+  name: string,
+): { deletedAt: number; noteKey: string } | undefined {
+  const match = /^(\d+)-(.+)$/.exec(name);
+  if (!match) return undefined;
+  const deletedAt = Number(match[1]);
+  if (!Number.isSafeInteger(deletedAt) || deletedAt <= 0) return undefined;
+  return { deletedAt, noteKey: match[2]! };
+}
 
 /** 带用户可读信息的文件服务错误；code 供调用方分支处理 */
 export class FileServiceError extends Error {
@@ -155,6 +168,11 @@ export interface FileHandleLike {
   readonly kind?: 'file';
   getFile(): Promise<FileDataLike>;
   createWritable(): Promise<FileWritableLike>;
+  /**
+   * 可选 FSA move（Chrome 实验特性）。可用时删除优先移动文件而不是拷贝+删除；
+   * 不可用时（大多数运行时与 fake 目录）退回拷贝+删除。
+   */
+  move?(destination: DirectoryHandleLike, name?: string): Promise<void>;
 }
 
 export interface DirectoryHandleLike {
@@ -237,6 +255,45 @@ export interface SaveNoteFileResult {
   meta: NoteFrontmatterMeta;
 }
 
+/** 删除笔记：把主文件、可选 sidecar 与该笔记的历史目录整组移入回收站 */
+export interface TrashNoteInput {
+  /** 主笔记文件（必须位于笔记目录内） */
+  path: FilePath;
+  /** blocks sidecar；不存在时忽略 */
+  blocksPath?: FilePath;
+  /** 该笔记的历史目录（`.history/<noteKey>/`）；不存在时忽略 */
+  historyPath?: FilePath;
+  noteKey: string;
+  /** 删除时间（ms），用于回收站条目名；同毫秒冲突时自动顺延 */
+  deletedAt: number;
+}
+
+export interface TrashNoteResult {
+  /** 生成并移动到的回收站条目名；没有可移动文件时为 undefined */
+  entryName?: string;
+  /** 实际移入回收站的文件相对路径 */
+  movedPaths: string[][];
+}
+
+/** 回收站条目（相对笔记目录的文件清单；恢复时按相对路径原位放回） */
+export interface TrashFsEntry {
+  entryName: string;
+  noteKey: string;
+  deletedAt: number;
+  files: FileEntry[];
+}
+
+export interface TrashRestoreResult {
+  entryName: string;
+  restored: FileEntry[];
+}
+
+export interface TrashCleanupResult {
+  removed: string[];
+  /** 删除失败的条目，保留待下一次清理重试 */
+  failed: string[];
+}
+
 export interface FileService {
   readText(path: FilePath): Promise<string>;
   writeText(path: FilePath, content: string): Promise<void>;
@@ -247,6 +304,16 @@ export interface FileService {
   saveNoteFile(path: FilePath, input: SaveNoteFileInput): Promise<SaveNoteFileResult>;
   listDirectory(path?: FilePath, options?: { depth?: number }): Promise<FileEntry[]>;
   remove(path: FilePath, options?: { recursive?: boolean }): Promise<void>;
+  /** 整组移入 `.trash/<timestamp>-<noteKey>/`；失败回滚，源文件不丢 */
+  trashNote(input: TrashNoteInput): Promise<TrashNoteResult>;
+  /** 列出回收站条目；`.trash/` 不存在时返回空数组 */
+  listTrash(): Promise<TrashFsEntry[]>;
+  /** 把条目内所有文件按相对路径放回原位；目标已存在时失败且不改动任何文件 */
+  restoreTrashEntry(entryName: string): Promise<TrashRestoreResult>;
+  /** 永久删除条目；条目已不存在时视为成功 */
+  purgeTrashEntry(entryName: string): Promise<void>;
+  /** 永久删除所有 `deletedAt < before` 的条目；单条失败跳过并报告 */
+  cleanupTrash(options: { before: number }): Promise<TrashCleanupResult>;
   whenIdle(): Promise<void>;
 }
 
@@ -474,6 +541,131 @@ function mergeMeta(
   return merged;
 }
 
+interface TrashPlanFile {
+  /** 源文件相对笔记目录的路径（也是回收站条目内的保留路径） */
+  source: string[];
+  handle: FileHandleLike;
+}
+
+async function optionalFileHandle(
+  root: NotesDirectoryHandle,
+  segments: readonly string[],
+): Promise<FileHandleLike | undefined> {
+  try {
+    const { directory, name } = await resolveParent(root, segments, false);
+    return await directory.getFileHandle(name);
+  } catch (error) {
+    if (isNotFound(error)) return undefined;
+    throw error;
+  }
+}
+
+async function optionalDirectoryHandle(
+  root: NotesDirectoryHandle,
+  segments: readonly string[],
+): Promise<DirectoryHandleLike | undefined> {
+  try {
+    let directory = root;
+    for (const segment of segments) {
+      directory = await directory.getDirectoryHandle(segment);
+    }
+    return directory;
+  } catch (error) {
+    if (isNotFound(error)) return undefined;
+    throw error;
+  }
+}
+
+/** 收集目录下所有文件（保留相对路径），并把文件句柄一并记住供 move 判断 */
+async function collectPlanFiles(
+  directory: DirectoryHandleLike,
+  basePath: readonly string[],
+  plan: TrashPlanFile[],
+): Promise<void> {
+  if (!directory.values) {
+    throw new FileServiceError('unsupported', '当前目录句柄不支持遍历，无法移动历史版本');
+  }
+  for await (const child of directory.values()) {
+    const path = [...basePath, child.name];
+    if (child.kind === 'directory') {
+      await collectPlanFiles(child, path, plan);
+    } else if ('getFile' in child) {
+      plan.push({ source: path, handle: child });
+    }
+  }
+}
+
+async function copyFileHandle(
+  handle: FileHandleLike,
+  destRoot: DirectoryHandleLike,
+  destSegments: readonly string[],
+): Promise<void> {
+  const data = await handle.getFile();
+  await writeTextAt(destRoot, destSegments, await data.text());
+}
+
+/** 尝试 FSA move；句柄不支持时返回 false，由调用方退回拷贝+删除 */
+async function moveFileHandle(
+  handle: FileHandleLike,
+  destRoot: DirectoryHandleLike,
+  destSegments: readonly string[],
+): Promise<boolean> {
+  if (typeof handle.move !== 'function') return false;
+  const { directory, name } = await resolveParent(destRoot, destSegments, true);
+  await handle.move(directory, name);
+  return true;
+}
+
+/** 把回收站条目里的文件按相对路径写回原位；用于失败回滚（允许覆盖） */
+async function copyEntryFilesBack(
+  root: NotesDirectoryHandle,
+  entryRoot: NotesDirectoryHandle,
+  sources: readonly string[][],
+): Promise<void> {
+  for (const source of sources) {
+    const text = await readTextAt(entryRoot, source);
+    await writeTextAt(root, source, text);
+  }
+}
+
+/** 校验回收站条目名：必须是单段且符合 `<timestamp>-<noteKey>` 形状 */
+function trashEntryNameOf(entryName: string): string {
+  const segments = normalizeFilePath(entryName);
+  if (segments.length !== 1 || !parseTrashEntryName(segments[0]!)) {
+    throw new FileServiceError('invalid-path', `回收站条目名非法：${entryName}`);
+  }
+  return segments[0]!;
+}
+
+async function resolveTrashEntry(
+  root: NotesDirectoryHandle,
+  entryName: string,
+  create: boolean,
+): Promise<DirectoryHandleLike> {
+  const trashRoot = await root.getDirectoryHandle(TRASH_DIR, create ? { create: true } : undefined);
+  return trashRoot.getDirectoryHandle(entryName, create ? { create: true } : undefined);
+}
+
+/** 同毫秒删除同一笔记时顺延时间戳，保持条目名可解析 */
+async function createTrashEntry(
+  trashRoot: DirectoryHandleLike,
+  deletedAt: number,
+  noteKey: string,
+): Promise<{ entryName: string; entryRoot: DirectoryHandleLike }> {
+  for (let offset = 0; offset < 1000; offset += 1) {
+    const entryName = `${deletedAt + offset}-${noteKey}`;
+    try {
+      await trashRoot.getDirectoryHandle(entryName);
+      continue;
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+      const entryRoot = await trashRoot.getDirectoryHandle(entryName, { create: true });
+      return { entryName, entryRoot };
+    }
+  }
+  throw new FileServiceError('io', `回收站条目名冲突，无法移入：${noteKey}`);
+}
+
 /**
  * 创建文件服务。`provider` 每次操作都会重新解析目录与权限：
  * 权限在队列等待期间被收回时，排队中的写也会失败而不是写入缓存。
@@ -656,6 +848,285 @@ export function createFileService(provider: NotesDirectoryProvider): FileService
           await removeAt(root, segments, options.recursive ?? false);
         } catch (error) {
           throw mapFsError(error, '删除笔记文件', label);
+        }
+      });
+    },
+
+    async trashNote(input: TrashNoteInput): Promise<TrashNoteResult> {
+      const path = normalizeFilePath(input.path);
+      const blocksPath = input.blocksPath ? normalizeFilePath(input.blocksPath) : undefined;
+      const historyPath = input.historyPath ? normalizeFilePath(input.historyPath) : undefined;
+      if (
+        !input.noteKey ||
+        input.noteKey === '.' ||
+        input.noteKey === '..' ||
+        input.noteKey.includes('/') ||
+        input.noteKey.includes('\\')
+      ) {
+        throw new FileServiceError('invalid-request', `回收站 noteKey 非法：${input.noteKey}`);
+      }
+      if (!Number.isFinite(input.deletedAt) || input.deletedAt <= 0) {
+        throw new FileServiceError('invalid-request', '回收站删除时间非法');
+      }
+      const label = pathLabel(path);
+
+      return queue.run(async () => {
+        const root = await provider.getDirectory();
+        const plan: TrashPlanFile[] = [];
+        try {
+          const main = await optionalFileHandle(root, path);
+          if (main) plan.push({ source: path, handle: main });
+          if (blocksPath) {
+            const blocks = await optionalFileHandle(root, blocksPath);
+            if (blocks) plan.push({ source: blocksPath, handle: blocks });
+          }
+          if (historyPath) {
+            const history = await optionalDirectoryHandle(root, historyPath);
+            if (history) await collectPlanFiles(history, historyPath, plan);
+          }
+        } catch (error) {
+          throw mapFsError(error, '移入回收站', label);
+        }
+
+        // 文件已被外部删除：没有可移动的内容，调用方只需清索引
+        if (plan.length === 0) return { movedPaths: [] };
+
+        const sources = plan.map((file) => file.source);
+        let entryName: string | undefined;
+        let entryRoot: DirectoryHandleLike | undefined;
+        let trashRoot: DirectoryHandleLike | undefined;
+
+        /**
+         * 把已进入回收站的文件写回原位，成功才删除条目；
+         * 回滚不完整时保留条目并明确报告，绝不静默丢文件。
+         */
+        const rollbackAndThrow = async (
+          error: unknown,
+          restoreSources: readonly string[][],
+        ): Promise<never> => {
+          let complete = true;
+          if (entryRoot && restoreSources.length > 0) {
+            try {
+              await copyEntryFilesBack(root, entryRoot, restoreSources);
+            } catch {
+              complete = false;
+            }
+          }
+          if (complete && trashRoot && entryName) {
+            try {
+              await trashRoot.removeEntry(entryName, { recursive: true });
+            } catch {
+              complete = false;
+            }
+          }
+          if (complete) throw mapFsError(error, '移入回收站', label);
+          throw new FileServiceError(
+            'io',
+            `移入回收站失败且回滚不完整：文件保留在回收站条目 ${entryName ?? '(未知)'}，请从回收站恢复（${errorText(error)}）`,
+          );
+        };
+
+        try {
+          trashRoot = await root.getDirectoryHandle(TRASH_DIR, { create: true });
+          const created = await createTrashEntry(trashRoot, input.deletedAt, input.noteKey);
+          entryName = created.entryName;
+          entryRoot = created.entryRoot;
+
+          if (plan.every((file) => typeof file.handle.move === 'function')) {
+            const moved: string[][] = [];
+            try {
+              for (const file of plan) {
+                await moveFileHandle(file.handle, entryRoot, file.source);
+                moved.push(file.source);
+              }
+            } catch (error) {
+              await rollbackAndThrow(error, moved);
+            }
+          } else {
+            // 先全部拷贝成功（源文件未动，失败只需删除条目），再删源文件
+            for (const file of plan) {
+              try {
+                await copyFileHandle(file.handle, entryRoot, file.source);
+              } catch (error) {
+                await rollbackAndThrow(error, []);
+              }
+            }
+            const deleted: string[][] = [];
+            for (const file of plan) {
+              try {
+                await removeAt(root, file.source, false);
+                deleted.push(file.source);
+              } catch (error) {
+                await rollbackAndThrow(error, deleted);
+              }
+            }
+          }
+
+          // 历史文件已移走，只剩空目录；删不掉也不影响数据
+          if (historyPath) {
+            try {
+              await removeAt(root, historyPath, true);
+            } catch (error) {
+              if (!isNotFound(error)) await rollbackAndThrow(error, sources);
+            }
+          }
+
+          return { entryName, movedPaths: sources };
+        } catch (error) {
+          throw mapFsError(error, '移入回收站', label);
+        }
+      });
+    },
+
+    async listTrash(): Promise<TrashFsEntry[]> {
+      const root = await provider.getDirectory();
+      try {
+        let trashRoot: DirectoryHandleLike;
+        try {
+          trashRoot = await root.getDirectoryHandle(TRASH_DIR);
+        } catch (error) {
+          if (isNotFound(error)) return [];
+          throw error;
+        }
+        if (!trashRoot.values) {
+          throw new FileServiceError('unsupported', '当前目录句柄不支持遍历，无法列出回收站');
+        }
+        const entries: TrashFsEntry[] = [];
+        for await (const child of trashRoot.values()) {
+          if (child.kind !== 'directory') continue;
+          const parsed = parseTrashEntryName(child.name);
+          if (!parsed) continue;
+          const listed: FileEntry[] = [];
+          await collectEntries(child, [TRASH_DIR, child.name], Infinity, listed);
+          entries.push({
+            entryName: child.name,
+            ...parsed,
+            files: listed.filter((entry) => entry.kind === 'file'),
+          });
+        }
+        return entries.sort((a, b) => b.deletedAt - a.deletedAt);
+      } catch (error) {
+        throw mapFsError(error, '读取回收站', TRASH_DIR);
+      }
+    },
+
+    async restoreTrashEntry(entryName: string): Promise<TrashRestoreResult> {
+      const name = trashEntryNameOf(entryName);
+      return queue.run(async () => {
+        const root = await provider.getDirectory();
+        try {
+          let entryRoot: DirectoryHandleLike;
+          try {
+            entryRoot = await resolveTrashEntry(root, name, false);
+          } catch (error) {
+            if (isNotFound(error)) {
+              throw new FileServiceError('not-found', `回收站条目不存在：${name}`);
+            }
+            throw error;
+          }
+
+          const listed: FileEntry[] = [];
+          await collectEntries(entryRoot, [TRASH_DIR, name], Infinity, listed);
+          const files = listed.filter((entry) => entry.kind === 'file');
+          if (files.length === 0) {
+            throw new FileServiceError('io', `回收站条目为空，无法恢复：${name}`);
+          }
+
+          // 先检查全部目标路径：任何冲突都在改动前失败，不产生半恢复
+          for (const file of files) {
+            const relative = file.path.slice(2);
+            if (await optionalFileHandle(root, relative)) {
+              throw new FileServiceError(
+                'already-exists',
+                `恢复失败：目标位置已存在文件 ${relative.join('/')}`,
+              );
+            }
+          }
+
+          const copied: string[][] = [];
+          try {
+            for (const file of files) {
+              const relative = file.path.slice(2);
+              await writeTextAt(root, relative, await readTextAt(entryRoot, relative));
+              copied.push(relative);
+            }
+          } catch (error) {
+            for (const relative of copied.reverse()) {
+              try {
+                await removeAt(root, relative, false);
+              } catch {
+                // 回滚尽力而为；条目本身未删除，可再次恢复
+              }
+            }
+            throw error;
+          }
+
+          const trashRoot = await root.getDirectoryHandle(TRASH_DIR);
+          await trashRoot.removeEntry(name, { recursive: true });
+          return { entryName: name, restored: files };
+        } catch (error) {
+          throw mapFsError(error, '恢复回收站笔记', name);
+        }
+      });
+    },
+
+    async purgeTrashEntry(entryName: string): Promise<void> {
+      const name = trashEntryNameOf(entryName);
+      await queue.run(async () => {
+        const root = await provider.getDirectory();
+        try {
+          let trashRoot: DirectoryHandleLike;
+          try {
+            trashRoot = await root.getDirectoryHandle(TRASH_DIR);
+          } catch (error) {
+            if (isNotFound(error)) return;
+            throw error;
+          }
+          try {
+            await trashRoot.removeEntry(name, { recursive: true });
+          } catch (error) {
+            if (!isNotFound(error)) throw error;
+          }
+        } catch (error) {
+          throw mapFsError(error, '永久删除回收站笔记', name);
+        }
+      });
+    },
+
+    async cleanupTrash(options: { before: number }): Promise<TrashCleanupResult> {
+      if (!Number.isFinite(options.before)) {
+        throw new FileServiceError('invalid-request', '回收站清理时间阈值非法');
+      }
+      return queue.run(async () => {
+        const root = await provider.getDirectory();
+        try {
+          let trashRoot: DirectoryHandleLike;
+          try {
+            trashRoot = await root.getDirectoryHandle(TRASH_DIR);
+          } catch (error) {
+            if (isNotFound(error)) return { removed: [], failed: [] };
+            throw error;
+          }
+          if (!trashRoot.values) {
+            throw new FileServiceError('unsupported', '当前目录句柄不支持遍历，无法清理回收站');
+          }
+          const removed: string[] = [];
+          const failed: string[] = [];
+          for await (const child of trashRoot.values()) {
+            if (child.kind !== 'directory') continue;
+            const parsed = parseTrashEntryName(child.name);
+            if (!parsed || parsed.deletedAt >= options.before) continue;
+            try {
+              await trashRoot.removeEntry(child.name, { recursive: true });
+              removed.push(child.name);
+            } catch {
+              // 权限/目录暂时不可用：保留条目，下次清理重试
+              failed.push(child.name);
+            }
+          }
+          return { removed, failed };
+        } catch (error) {
+          throw mapFsError(error, '清理回收站', TRASH_DIR);
         }
       });
     },

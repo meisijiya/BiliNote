@@ -48,16 +48,21 @@ import {
 } from '../../lib/storage';
 import {
   buildNoteCards,
+  ensureTrashCleanup,
+  listTrashEntries,
   NoteConflictError,
   NoteFileConflictError,
   noteForPart,
   noteForStyle,
   noteStore,
+  purgeTrashEntry,
   resolveNoteAccess,
+  restoreTrashEntry,
   searchNoteCards,
   type NoteAccess,
   type NoteRecord,
   type NoteRef,
+  type TrashEntry,
 } from '../../lib/notes';
 import {
   countPendingNoteWritesByNoteKey,
@@ -294,6 +299,11 @@ export default function App() {
   const [allNotes, setAllNotes] = useState<NoteRecord[] | null>(null);
   /** 笔记页顶部搜索框：标题搜索（大小写不敏感、trim） */
   const [noteQuery, setNoteQuery] = useState('');
+  /** 回收站面板：条目列表 / 错误文案 / 正在恢复或删除的条目 */
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashEntries, setTrashEntries] = useState<TrashEntry[] | null>(null);
+  const [trashError, setTrashError] = useState('');
+  const [trashBusy, setTrashBusy] = useState<string | null>(null);
 
   // ---- 当前视频的分析视图（按 视频+分P+风格 隔离） ----
   const currentKey = ctx && style ? viewKeyOf(ctx, style) : null;
@@ -734,6 +744,13 @@ export default function App() {
     if (ctx?.bvid) void loadNotes(ctx.bvid);
   }, [ctx?.bvid, loadNotes]);
 
+  /** 回收站里当前视频/全量的列表依赖同一份数据源，删除/恢复后统一刷新 */
+  const reloadNoteList = useCallback(async () => {
+    if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
+    else await loadAllNotes();
+  }, [loadNotes, loadAllNotes]);
+
+
   // 同步状态轮询（编辑器打开期间 2s 一次，本地消息开销极低）
   useEffect(() => {
     if (!activeNoteRowId) return;
@@ -880,6 +897,12 @@ export default function App() {
 
   // ---- 四 Tab + AI Chat 状态 ----
   const [activeTab, setActiveTab] = useState<TabKey>('course');
+
+  // 30 天清理的主入口：打开笔记页时触发；权限不可用时静默跳过，下次打开重试
+  useEffect(() => {
+    if (activeTab !== 'notes') return;
+    void ensureTrashCleanup().catch(() => {});
+  }, [activeTab]);
 
   // 无视频上下文：进入课程库（只读）；笔记 Tab 拉全量笔记
   useEffect(() => {
@@ -1357,10 +1380,12 @@ export default function App() {
       setNoteNotice('当前目录不可写，无法删除笔记文件。请先在设置页恢复目录授权。');
       return;
     }
-    if (!confirm(`确定删除笔记「${note.title}」？`)) return;
+    if (!confirm(`确定删除笔记「${note.title}」？删除后会整组移入回收站，保留 30 天。`)) {
+      return;
+    }
     try {
       await noteStore.remove(note.noteKey);
-      showToast(`已删除笔记「${note.title}」`);
+      showToast(`已移入回收站「${note.title}」（30 天内可恢复）`);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       setNoteNotice(`删除笔记失败：${message}`);
@@ -1377,8 +1402,63 @@ export default function App() {
       setNoteConflict(null);
       setIndexStale(false);
     }
-    if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
-    else await loadAllNotes();
+    await reloadNoteList();
+  };
+
+  const openTrash = async () => {
+    setTrashOpen(true);
+    setTrashEntries(null);
+    setTrashError('');
+    try {
+      setTrashEntries(await listTrashEntries());
+    } catch (e) {
+      setTrashEntries([]);
+      setTrashError(
+        `无法读取回收站：${e instanceof Error ? e.message : String(e)}。请到设置页重新授权笔记目录。`,
+      );
+    }
+  };
+
+  const closeTrash = () => {
+    setTrashOpen(false);
+    setTrashEntries(null);
+    setTrashError('');
+  };
+
+  const restoreTrashItem = async (entry: TrashEntry) => {
+    setTrashBusy(entry.entryName);
+    setTrashError('');
+    try {
+      await restoreTrashEntry(entry.entryName);
+      showToast(`已恢复笔记${entry.title ? `「${entry.title}」` : ''}`);
+      closeTrash();
+      await reloadNoteList();
+    } catch (e) {
+      setTrashError(`恢复失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setTrashBusy(null);
+    }
+  };
+
+  const purgeTrashItem = async (entry: TrashEntry) => {
+    if (
+      !confirm(
+        `永久删除回收站中的笔记${entry.title ? `「${entry.title}」` : ''}？此操作不可恢复。`,
+      )
+    ) {
+      return;
+    }
+    setTrashBusy(entry.entryName);
+    setTrashError('');
+    try {
+      await purgeTrashEntry(entry.entryName);
+      setTrashEntries((prev) => prev?.filter((item) => item.entryName !== entry.entryName) ?? prev);
+      showToast('已永久删除回收站条目');
+    } catch (e) {
+      setTrashError(`永久删除失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setTrashBusy(null);
+    }
   };
 
   const syncNow = async (force: boolean) => {
@@ -1967,7 +2047,87 @@ export default function App() {
 
         {/* ================= 笔记 Tab ================= */}
         <div className={activeTab === 'notes' ? 'space-y-4' : 'hidden'}>
-          {activeNote ? (
+          {trashOpen ? (
+            /* 回收站：删除的笔记整组保留 30 天，可恢复或永久删除 */
+            <Card>
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="link"
+                  size="sm"
+                  onClick={closeTrash}
+                  className="shrink-0 px-0"
+                >
+                  ← 返回
+                </Button>
+                <p className="min-w-0 flex-1 text-[13px] font-medium">回收站</p>
+                <span className="shrink-0 text-[11px] text-ink-3 dark:text-ink-3-dark">
+                  保留 30 天
+                </span>
+              </div>
+
+              <p className="mt-1.5 text-[11px] text-ink-3 dark:text-ink-3-dark">
+                删除的笔记会整组（正文、可视化块与历史版本）保留 30 天，之后自动永久删除。
+              </p>
+
+              {trashError && (
+                <p className="mt-2 flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+                  <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+                  <span>{trashError}</span>
+                </p>
+              )}
+
+              {noteAccess && noteAccess.mode !== 'file' && !trashError && (
+                <p className="mt-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
+                  {noteAccess.mode === 'dexie-preview'
+                    ? '尚未绑定笔记目录：回收站只存在于笔记目录中，绑定后可查看。'
+                    : '笔记目录当前不可用：无法查看或恢复回收站内容。请到设置页重新授权。'}
+                </p>
+              )}
+
+              {trashEntries === null ? (
+                <p className="mt-3 text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
+              ) : trashEntries.length === 0 ? (
+                <p className="mt-3 text-xs text-ink-2 dark:text-ink-2-dark">回收站为空。</p>
+              ) : (
+                <div className="mt-3 space-y-2">
+                  {trashEntries.map((entry) => (
+                    <div
+                      key={entry.entryName}
+                      className="flex items-start gap-2 rounded-[12px] border border-line dark:border-line-dark bg-card dark:bg-card-dark p-2.5"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-medium">
+                          {entry.title || '（无标题笔记）'}
+                        </span>
+                        <span className="mt-0.5 block truncate text-[11px] text-ink-3 dark:text-ink-3-dark">
+                          {entry.noteKey} · 删除于{' '}
+                          {new Date(entry.deletedAt).toLocaleString('zh-CN')}
+                        </span>
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={trashBusy === entry.entryName}
+                        onClick={() => void restoreTrashItem(entry)}
+                        title="恢复笔记到原路径并重建索引"
+                      >
+                        恢复
+                      </Button>
+                      <Button
+                        variant="dangerGhost"
+                        size="sm"
+                        disabled={trashBusy === entry.entryName}
+                        onClick={() => void purgeTrashItem(entry)}
+                        title="永久删除，不可恢复"
+                      >
+                        永久删除
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          ) : activeNote ? (
             /* 全页详情：占满笔记 Tab，默认预览，返回回到卡片列表 */
             <Card>
               <div className="flex items-center gap-1">
@@ -2237,13 +2397,12 @@ export default function App() {
                   )}
                 </div>
 
-                {/* 回收站（T11）与重新绑定（T12）入口预留：本 ticket 不实现功能 */}
                 <div className="flex items-center gap-1.5">
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled
-                    title="回收站将在后续版本提供"
+                    onClick={() => void openTrash()}
+                    title="查看回收站（删除的笔记保留 30 天）"
                   >
                     <Trash2Icon size={12} /> 回收站
                   </Button>
