@@ -100,6 +100,36 @@ export interface BindingDirRow {
   boundAt: number;
 }
 
+/**
+ * 文件化笔记的 metadata-only 索引（主键 noteKey）。
+ *
+ * 只保存 frontmatter 元数据、内容摘要与文件位置；正文与 blocks 永远在笔记文件里。
+ * 旧的 `notes` 表仍作为迁移源读取，文件化路径不再向它写入。
+ */
+export interface NoteIndexRow {
+  noteKey: string;
+  bvid: string;
+  cid: number;
+  /** 缺省 standard 已由写入方归一 */
+  style: NoteStyle;
+  title: string;
+  partTitle?: string;
+  owner?: string;
+  cover?: string;
+  duration?: number;
+  template: 'study' | 'work' | 'blank';
+  source: 'ai' | 'manual' | 'mixed';
+  createdAt: number;
+  updatedAt: number;
+  rev: number;
+  contentHash: string;
+  /** 主笔记文件相对笔记目录的路径段 */
+  path: string[];
+  hasBlocks: boolean;
+  /** 最近一次写入索引的时间 */
+  indexedAt: number;
+}
+
 /** Notion 专用同步状态（含 conflict）；其他连接器无冲突检测（last-write-wins） */
 export type NotionSyncStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'conflict';
 
@@ -130,6 +160,7 @@ export const db = new Dexie('bilinote') as Dexie & {
   notes: EntityTable<NoteRow, 'id'>;
   noteVersions: EntityTable<NoteVersionRow, 'id'>;
   bindingDir: EntityTable<BindingDirRow, 'id'>;
+  noteIndex: EntityTable<NoteIndexRow, 'noteKey'>;
   notionMappings: EntityTable<NotionMappingRow, 'id'>;
   chatSessions: EntityTable<ChatSession, 'id'>;
   chatTopics: EntityTable<ChatTopic, 'id'>;
@@ -195,6 +226,11 @@ db.version(7).stores({
 // v8：绑定笔记根目录（单行 handle + 目录名；纯加表，无数据迁移）
 db.version(8).stores({
   bindingDir: 'id',
+});
+
+// v9：文件化笔记的 metadata-only 索引（纯加表，无数据迁移；notes 表仍是迁移源）
+db.version(9).stores({
+  noteIndex: 'noteKey, bvid, updatedAt, [bvid+style]',
 });
 
 // ---------- 学习事件 ----------

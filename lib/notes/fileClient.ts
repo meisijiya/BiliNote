@@ -7,12 +7,14 @@
 import { browser } from 'wxt/browser';
 import type { BgResponse } from '../messages';
 import {
+  FileConflictError,
   FileServiceError,
   type FileServiceErrorCode,
 } from './fileService';
 import {
   OFFSCREEN_DOCUMENT_PATH,
   OFFSCREEN_TARGET,
+  type FileServiceErrorPayload,
   type FileServiceRequest,
   type FileServiceResponse,
 } from './fileProtocol';
@@ -86,6 +88,18 @@ function isFileServiceResponse(value: unknown): value is FileServiceResponse {
   return value.ok ? 'data' in value : 'error' in value;
 }
 
+/** 把 offscreen 错误响应还原成带细节的错误（冲突保留磁盘最新正文） */
+function throwResponseError(error: FileServiceErrorPayload): never {
+  if (error.code === 'conflict') {
+    throw new FileConflictError(error.message, {
+      ...(error.latest !== undefined ? { latest: error.latest } : {}),
+      ...(error.rev !== undefined ? { rev: error.rev } : {}),
+      ...(error.contentHash !== undefined ? { contentHash: error.contentHash } : {}),
+    });
+  }
+  throw new FileServiceError(error.code, error.message);
+}
+
 function unwrapResponse<T>(response: unknown): T {
   if (!isFileServiceResponse(response)) {
     throw new FileServiceError(
@@ -93,10 +107,7 @@ function unwrapResponse<T>(response: unknown): T {
       '文件服务返回了无法识别的响应，操作已失败',
     );
   }
-  if (!response.ok) {
-    const code: FileServiceErrorCode = response.error.code;
-    throw new FileServiceError(code, response.error.message);
-  }
+  if (!response.ok) throwResponseError(response.error);
   return response.data as T;
 }
 
@@ -164,6 +175,7 @@ export async function requestFileFromPanel<T = unknown>(
     );
   }
   if (!response.ok) {
+    if (response.fileError) throwResponseError(response.fileError);
     throw new FileServiceError('io', response.error);
   }
   return response.data as T;

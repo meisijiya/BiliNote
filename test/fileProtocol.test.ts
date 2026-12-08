@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { createFileService } from '../lib/notes/fileService';
 import { fakeDirectoryHandle } from './fakeDirectoryHandle';
+import type { NoteFrontmatterMeta } from '../lib/notes/frontmatter';
 import {
   OFFSCREEN_TARGET,
   handleFileServiceMessage,
@@ -102,5 +103,120 @@ describe('offscreen 请求处理', () => {
     });
 
     expect(response).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+  });
+});
+
+describe('saveNoteFile 复合操作', () => {
+  const meta: Partial<NoteFrontmatterMeta> = {
+    noteKey: 'BV1a-100-standard',
+    bvid: 'BV1a',
+    cid: 100,
+    style: 'standard',
+    title: '标题',
+    template: 'study',
+    source: 'ai',
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  /** 精确读取响应里的保存结果（协议边界，先验证再取值） */
+  function saveResultOf(data: unknown): { rev: number; contentHash: string; created: boolean } {
+    if (typeof data !== 'object' || data === null || !('meta' in data)) {
+      throw new Error('saveNoteFile 响应缺少 meta');
+    }
+    const saved = data.meta;
+    if (
+      typeof saved !== 'object' ||
+      saved === null ||
+      !('rev' in saved) ||
+      typeof saved.rev !== 'number' ||
+      !('contentHash' in saved) ||
+      typeof saved.contentHash !== 'string'
+    ) {
+      throw new Error('saveNoteFile 响应 meta 形状非法');
+    }
+    return {
+      rev: saved.rev,
+      contentHash: saved.contentHash,
+      created: 'created' in data && data.created === true,
+    };
+  }
+
+  it('一次请求内完成读当前文件 → 校验 → 写入，返回新 rev 与 hash', async () => {
+    const service = testService();
+    const first = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: {
+        op: 'saveNoteFile',
+        path: 'course/note.md',
+        content: '# 正文',
+        meta,
+        expectedRev: 0,
+      },
+    });
+    expect(first).toMatchObject({ ok: true });
+    if (!first?.ok) return;
+    const saved = saveResultOf(first.data);
+    expect(saved.created).toBe(true);
+    expect(saved.rev).toBe(1);
+    expect(saved.contentHash).toMatch(/^[0-9a-f]{64}$/);
+
+    const second = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: {
+        op: 'saveNoteFile',
+        path: 'course/note.md',
+        content: '# 第二版',
+        meta: { title: '新标题' },
+        expectedRev: 1,
+        expectedContentHash: saved.contentHash,
+      },
+    });
+    expect(second).toMatchObject({ ok: true });
+    if (second?.ok) expect(saveResultOf(second.data).rev).toBe(2);
+    expect(await service.readText('course/note.md')).toContain('# 第二版');
+  });
+
+  it('rev/hash 不匹配返回 conflict 响应并携带最新文件正文', async () => {
+    const service = testService();
+    await service.saveNoteFile('course/note.md', {
+      content: '# 磁盘上的最新版',
+      meta,
+      expectedRev: 0,
+    });
+
+    const response = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: {
+        op: 'saveNoteFile',
+        path: 'course/note.md',
+        content: '# 过期版本',
+        meta: { title: '覆盖' },
+        expectedRev: 1,
+        expectedContentHash: 'not-the-hash',
+      },
+    });
+
+    expect(response).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    if (response && !response.ok) {
+      expect(response.error.latest).toContain('# 磁盘上的最新版');
+      expect(response.error.rev).toBe(1);
+    }
+    expect(await service.readText('course/note.md')).toContain('# 磁盘上的最新版');
+  });
+
+  it('缺少 meta 或正文类型非法返回 invalid-request', async () => {
+    const service = testService();
+    const noMeta = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'saveNoteFile', path: 'note.md', content: 'x' },
+    });
+    expect(noMeta).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+
+    const badContent = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'saveNoteFile', path: 'note.md', content: 1, meta },
+    });
+    expect(badContent).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
   });
 });

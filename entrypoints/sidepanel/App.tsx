@@ -40,11 +40,18 @@ import {
   listCourseLibrary,
   setPrefs,
   type LibraryCourse,
-  type NoteRow,
   type NotionMappingRow,
   type SubtitleSource,
 } from '../../lib/storage';
-import { NoteConflictError, noteStore } from '../../lib/notes';
+import {
+  NoteConflictError,
+  NoteFileConflictError,
+  noteStore,
+  resolveNoteAccess,
+  type NoteAccess,
+  type NoteRecord,
+  type NoteRef,
+} from '../../lib/notes';
 import {
   ANALYZE_PORT,
   type AnalyzePortEvent,
@@ -108,7 +115,7 @@ interface ProgressState {
 /** 同步徽章文案与色调 */
 function syncBadge(
   mapping: NotionMappingRow | null,
-  note: NoteRow | undefined,
+  note: NoteRecord | undefined,
 ): { text: string; tone: BadgeTone } {
   const status = mapping?.syncStatus ?? (note?.dirty ? 'pending' : 'synced');
   switch (status) {
@@ -132,6 +139,13 @@ function stripMetaHeader(md: string): string {
     .filter((line) => !line.startsWith('>'))
     .join('\n')
     .trim();
+}
+
+/** CAS 冲突的最新内容：Dexie 与文件化实现各有一种错误类型 */
+function conflictOf(error: unknown): NoteRecord | undefined {
+  if (error instanceof NoteConflictError) return error.latest;
+  if (error instanceof NoteFileConflictError) return error.latest;
+  return undefined;
 }
 
 /** 单个视频（bvid+cid+风格）的分析视图状态：每个视频各存一份，互不覆盖 */
@@ -176,20 +190,21 @@ export default function App() {
   ctxRef.current = ctx;
 
   // ---- 笔记（F-05）----
-  const [notes, setNotes] = useState<NoteRow[]>([]);
-  const [activeNoteId, setActiveNoteId] = useState<number | null>(null);
+  const [notes, setNotes] = useState<NoteRecord[]>([]);
+  const [noteAccess, setNoteAccess] = useState<NoteAccess | null>(null);
+  const [activeNoteKey, setActiveNoteKey] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [savedDraft, setSavedDraft] = useState('');
   const [preview, setPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [syncInfo, setSyncInfo] = useState<NotionMappingRow | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
-  /** 笔记区内联提示（身份守卫拦截 / CAS 冲突刷新） */
+  /** 笔记区内联提示（身份守卫拦截 / CAS 冲突刷新 / 写盘失败） */
   const [noteNotice, setNoteNotice] = useState('');
   /** 存笔记成功后的轻提示（含「查看笔记」入口） */
   const [saveToast, setSaveToast] = useState<{
     text: string;
-    noteId?: number;
+    noteRef?: NoteRef;
     tone?: 'success' | 'error';
   } | null>(null);
   const saveToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -209,11 +224,11 @@ export default function App() {
     course: LibraryCourse;
     result: AnalysisResult | null;
     style: NoteStyle;
-    notes: NoteRow[];
+    notes: NoteRecord[];
   } | null>(null);
-  const [libraryNoteId, setLibraryNoteId] = useState<number | null>(null);
-  const [allNotes, setAllNotes] = useState<NoteRow[] | null>(null);
-  const [allNoteId, setAllNoteId] = useState<number | null>(null);
+  const [libraryNoteKey, setLibraryNoteKey] = useState<string | null>(null);
+  const [allNotes, setAllNotes] = useState<NoteRecord[] | null>(null);
+  const [allNoteKey, setAllNoteKey] = useState<string | null>(null);
 
   // ---- 当前视频的分析视图（按 视频+分P+风格 隔离） ----
   const currentKey = ctx && style ? viewKeyOf(ctx, style) : null;
@@ -247,13 +262,21 @@ export default function App() {
   draftRef.current = draft;
   const savedDraftRef = useRef(savedDraft);
   savedDraftRef.current = savedDraft;
-  const activeNoteIdRef = useRef(activeNoteId);
-  activeNoteIdRef.current = activeNoteId;
-  /** 当前加载笔记的修订号（C3 CAS），加载/保存成功/冲突刷新时同步 */
+  const activeNoteKeyRef = useRef(activeNoteKey);
+  activeNoteKeyRef.current = activeNoteKey;
+  const noteAccessRef = useRef(noteAccess);
+  noteAccessRef.current = noteAccess;
+  /** 当前加载笔记的修订号（CAS），加载/保存成功/冲突刷新时同步 */
   const noteRevRef = useRef(1);
+  /** 当前加载笔记的 contentHash（文件 CAS），Dexie 模式下为 undefined */
+  const noteHashRef = useRef<string | undefined>(undefined);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const activeNote = notes.find((n) => n.id === activeNoteId);
+  const activeNote = notes.find((n) => n.noteKey === activeNoteKey);
+  /** 外部同步仍按 Dexie 行号工作；文件化笔记没有行号 */
+  const activeNoteRowId = activeNote?.id;
+  const activeNoteRowIdRef = useRef(activeNoteRowId);
+  activeNoteRowIdRef.current = activeNoteRowId;
 
   const refreshContext = useCallback(async () => {
     try {
@@ -583,7 +606,7 @@ export default function App() {
   const refreshSyncInfo = useCallback(async (noteId: number) => {
     try {
       const resp = await browser.runtime.sendMessage({ type: 'connectorSyncStatus', noteId });
-      if (activeNoteIdRef.current === noteId) {
+      if (activeNoteRowIdRef.current === noteId) {
         setSyncInfo((resp?.data ?? null) as NotionMappingRow | null);
       }
     } catch {
@@ -591,11 +614,17 @@ export default function App() {
     }
   }, []);
 
-  const loadNotes = useCallback(async (bvid: string) => {
+  const loadNotes = useCallback(async (bvid: string): Promise<NoteRecord[]> => {
     try {
-      setNotes(await noteStore.list({ bvid }));
+      // 每次读取都复核绑定/权限：设置页授权后无需重启面板
+      const access = await resolveNoteAccess();
+      setNoteAccess(access);
+      const rows = await noteStore.list({ bvid });
+      setNotes(rows);
+      return rows;
     } catch {
-      /* IndexedDB 未就绪 */
+      /* 目录/IndexedDB 未就绪 */
+      return [];
     }
   }, []);
 
@@ -605,40 +634,65 @@ export default function App() {
 
   // 同步状态轮询（编辑器打开期间 2s 一次，本地消息开销极低）
   useEffect(() => {
-    if (!activeNoteId) return;
-    void refreshSyncInfo(activeNoteId);
-    const timer = setInterval(() => void refreshSyncInfo(activeNoteId), 2000);
+    if (!activeNoteRowId) return;
+    void refreshSyncInfo(activeNoteRowId);
+    const timer = setInterval(() => void refreshSyncInfo(activeNoteRowId), 2000);
     return () => clearInterval(timer);
-  }, [activeNoteId, refreshSyncInfo]);
+  }, [activeNoteRowId, refreshSyncInfo]);
 
-  /** 立即落盘未保存的草稿（切换笔记 / 卸载前调用）。C3 CAS：冲突时用最新内容刷新编辑器，绝不静默覆盖问答追加 */
+  /**
+   * 立即落盘未保存的草稿（切换笔记 / 卸载前调用）。
+   * CAS 同时校验 rev + contentHash：文件被外部改过时刷新编辑器，绝不静默覆盖；
+   * 写盘失败（权限/磁盘）明确提示，不把改动留在缓存里。
+   */
   const flushDraft = useCallback(async () => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    const id = activeNoteIdRef.current;
+    const key = activeNoteKeyRef.current;
     const content = draftRef.current;
-    if (!id || content === savedDraftRef.current) return;
+    if (!key || content === savedDraftRef.current) return;
+    if (noteAccessRef.current && !noteAccessRef.current.canWrite) return;
     setSaving(true);
     try {
       const rev = noteRevRef.current;
-      await noteStore.save(id, { contentMd: content }, { expectedRev: rev });
-      noteRevRef.current = rev + 1;
+      const hash = noteHashRef.current;
+      const saved = await noteStore.save(
+        key,
+        { contentMd: content },
+        {
+          expectedRev: rev,
+          ...(hash !== undefined ? { expectedContentHash: hash } : {}),
+        },
+      );
+      noteRevRef.current = saved.rev;
+      noteHashRef.current = saved.contentHash;
       setSavedDraft(content);
-      void browser.runtime.sendMessage({ type: 'noteSaved', noteId: id }).catch(() => {});
-      void refreshSyncInfo(id);
+      if (saved.id !== undefined) {
+        void browser.runtime
+          .sendMessage({ type: 'noteSaved', noteId: saved.id })
+          .catch(() => {});
+        void refreshSyncInfo(saved.id);
+      }
     } catch (e) {
-      if (e instanceof NoteConflictError) {
-        // 期间有问答记录被追加进笔记：以最新内容为准刷新编辑器（§9.13）
-        const { latest } = e;
-        noteRevRef.current = latest.rev ?? 1;
+      const latest = conflictOf(e);
+      if (latest) {
+        // 期间有外部编辑 / 问答追加：以最新内容为准刷新编辑器（§9.13）
+        noteRevRef.current = latest.rev;
+        noteHashRef.current = latest.contentHash;
         setDraft(latest.contentMd);
         setSavedDraft(latest.contentMd);
-        setNoteNotice('检测到新问答记录，笔记已刷新');
-        void refreshSyncInfo(id);
+        setNoteNotice(
+          e instanceof NoteFileConflictError
+            ? '笔记文件被外部修改，已重新加载最新内容'
+            : '检测到新问答记录，笔记已刷新',
+        );
+        if (latest.id !== undefined) void refreshSyncInfo(latest.id);
       } else {
-        throw e;
+        const message = e instanceof Error ? e.message : String(e);
+        setNoteNotice(`保存笔记失败：${message}`);
+        setSaveToast({ text: `保存笔记失败：${message}`, tone: 'error' });
       }
     } finally {
       setSaving(false);
@@ -659,7 +713,16 @@ export default function App() {
       return;
     }
     void listCourseLibrary().then(setLibrary);
-    if (activeTab === 'notes') void noteStore.list().then(setAllNotes);
+    if (activeTab === 'notes') {
+      void (async () => {
+        try {
+          setNoteAccess(await resolveNoteAccess());
+          setAllNotes(await noteStore.list());
+        } catch {
+          setAllNotes([]);
+        }
+      })();
+    }
   }, [ctx?.bvid, ctx?.cid, activeTab]);
   const [chatState, setChatState] = useState<ChatStatePayload | null>(null);
   const [playbackTime, setPlaybackTime] = useState(0);
@@ -711,17 +774,19 @@ export default function App() {
   useEffect(() => {
     const listener = (msg: unknown) => {
       const m = msg as { type?: string; noteId?: number };
-      if (m?.type !== 'noteChanged' || typeof m.noteId !== 'number') return;
+      if (m?.type !== 'noteChanged') return;
       const c = ctxRef.current;
       if (c) void loadNotes(c.bvid);
-      if (activeNoteIdRef.current !== m.noteId) return;
-      void refreshSyncInfo(m.noteId);
+      if (typeof m.noteId === 'number') void refreshSyncInfo(m.noteId);
       if (draftRef.current !== savedDraftRef.current) return; // 用户有未落盘修改：草稿优先
-      void noteStore.get(m.noteId).then((note) => {
+      const key = activeNoteKeyRef.current;
+      if (!key) return;
+      void noteStore.get(key).then((note) => {
         if (!note) return;
-        if (activeNoteIdRef.current !== m.noteId) return;
+        if (activeNoteKeyRef.current !== key) return;
         if (draftRef.current !== savedDraftRef.current) return;
-        noteRevRef.current = note.rev ?? 1;
+        noteRevRef.current = note.rev;
+        noteHashRef.current = note.contentHash;
         setDraft(note.contentMd);
         setSavedDraft(note.contentMd);
       });
@@ -730,23 +795,27 @@ export default function App() {
     return () => browser.runtime.onMessage.removeListener(listener);
   }, [loadNotes, refreshSyncInfo]);
 
-  /** 「查看」写入回执：切到笔记 Tab 并打开对应笔记 */
+  /** 「查看」写入回执：切到笔记 Tab 并打开对应笔记（支持 noteKey 或旧行号） */
   const openNotes = useCallback(
-    async (noteId?: number) => {
+    async (ref?: NoteRef) => {
       await flushDraft();
       setActiveTab('notes');
-      if (!noteId || !ctxRef.current) return;
-      await loadNotes(ctxRef.current.bvid);
-      const note = await noteStore.get(noteId);
+      if (ref === undefined || !ctxRef.current) return;
+      const rows = await loadNotes(ctxRef.current.bvid);
+      const note =
+        (typeof ref === 'number'
+          ? rows.find((row) => row.id === ref)
+          : rows.find((row) => row.noteKey === ref)) ?? (await noteStore.get(ref));
       if (!note) return;
-      setActiveNoteId(note.id ?? null);
-      noteRevRef.current = note.rev ?? 1;
+      setActiveNoteKey(note.noteKey);
+      noteRevRef.current = note.rev;
+      noteHashRef.current = note.contentHash;
       setDraft(note.contentMd);
       setSavedDraft(note.contentMd);
       setPreview(true);
       setSyncInfo(null);
       setNoteNotice('');
-      if (note.id) void refreshSyncInfo(note.id);
+      if (note.id !== undefined) void refreshSyncInfo(note.id);
     },
     [flushDraft, loadNotes, refreshSyncInfo],
   );
@@ -768,8 +837,9 @@ export default function App() {
     if (prevBvidRef.current === bvid) return;
     prevBvidRef.current = bvid;
     void flushDraft().then(() => {
-      setActiveNoteId(null);
+      setActiveNoteKey(null);
       noteRevRef.current = 1;
+      noteHashRef.current = undefined;
       setDraft('');
       setSavedDraft('');
       setSyncInfo(null);
@@ -785,14 +855,15 @@ export default function App() {
     saveTimerRef.current = setTimeout(() => void flushDraft(), 1000);
   };
 
-  const selectNote = async (note: NoteRow) => {
-    if (note.id === activeNoteId) return;
+  const selectNote = async (note: NoteRecord) => {
+    if (note.noteKey === activeNoteKey) return;
     await flushDraft();
     // 折叠/切换期间后台可能追加了问答：以库里最新内容为准，列表行可能是旧快照
-    const fresh = note.id ? await noteStore.get(note.id) : undefined;
+    const fresh = await noteStore.get(note.noteKey);
     const src = fresh ?? note;
-    setActiveNoteId(src.id ?? null);
-    noteRevRef.current = src.rev ?? 1;
+    setActiveNoteKey(src.noteKey);
+    noteRevRef.current = src.rev;
+    noteHashRef.current = src.contentHash;
     setDraft(src.contentMd);
     setSavedDraft(src.contentMd);
     setPreview(false);
@@ -802,7 +873,8 @@ export default function App() {
 
   /**
    * 分析完成 → 存为笔记（标题 = 视频标题 + 分P）。
-   * 同一风格下内容未被手动改过 → 原地更新；改过则另存新笔记（不覆盖用户改动）。
+   * 同一分P已有笔记 → 合并课程正文并保留追问；否则新建。
+   * 未绑定/未授权目录时只读预览，不把新笔记写进 Dexie 缓存。
    */
   const saveAsNote = async () => {
     const c = ctxRef.current;
@@ -811,6 +883,13 @@ export default function App() {
     if (!canSaveAnalysisToVideo(resultId, c)) {
       setNoteNotice('该结果来自上一个视频，已切换，无法保存到当前视频笔记');
       setSaveToast({ text: '该结果来自上一个视频，无法保存', tone: 'error' });
+      return;
+    }
+    const access = await resolveNoteAccess();
+    setNoteAccess(access);
+    if (!access.canWrite) {
+      setNoteNotice('尚未绑定可写的笔记目录，无法保存笔记文件。请先在设置页选择目录。');
+      setSaveToast({ text: '请先在设置页绑定笔记目录', tone: 'error' });
       return;
     }
     setNoteNotice('');
@@ -827,47 +906,67 @@ export default function App() {
     });
     const blocks = r.sections.flatMap((sec) => sec.blocks ?? []);
     const title = `${c.title}${part}`;
-    // 每门课唯一一份笔记：已存在（AI 或 追问自动创建）就合并，换风格是替换课程正文、保留追问
-    const existing = notes.find((n) => n.cid === c.cid && n.source !== 'manual');
-    let noteId: number | undefined;
+    const partTitle = c.pages.length > 1 ? c.pages[c.p - 1]?.part : c.title;
+    // 同一视频同一分P同一风格只允许一份笔记：已存在就合并，换风格则新建一份
+    const existing = notes.find(
+      (n) => n.cid === c.cid && n.style === style && n.source !== 'manual',
+    );
+    let noteKey: string | undefined;
+    let noteRowId: number | undefined;
     let noteRev = 1;
     let finalMd = courseMd;
     let mergedIntoExisting = false;
     let keptQa = false;
-    if (existing?.id) {
+    if (existing) {
       keptQa = hasQaSection(existing.contentMd);
       finalMd = mergeCourseIntoNote(existing.contentMd, courseMd);
       try {
         const saved = await noteStore.save(
-          existing.id,
+          existing.noteKey,
           { contentMd: finalMd, blocks, style, title },
-          { expectedRev: existing.rev ?? 1 },
+          {
+            expectedRev: existing.rev,
+            ...(existing.contentHash !== undefined
+              ? { expectedContentHash: existing.contentHash }
+              : {}),
+          },
         );
-        noteId = saved.id;
+        noteKey = saved.noteKey;
+        noteRowId = saved.id;
         noteRev = saved.rev;
         mergedIntoExisting = true;
       } catch (e) {
-        if (!(e instanceof NoteConflictError)) {
-          setNoteNotice(`保存笔记失败：${(e as Error).message}`);
-          setSaveToast({ text: `保存笔记失败：${(e as Error).message}`, tone: 'error' });
+        const conflict = conflictOf(e);
+        if (!conflict) {
+          const message = e instanceof Error ? e.message : String(e);
+          setNoteNotice(`保存笔记失败：${message}`);
+          setSaveToast({ text: `保存笔记失败：${message}`, tone: 'error' });
           return;
         }
-        // 冲突：按最新行重放一次合并
+        // 冲突：按最新内容重放一次合并
         try {
-          const latest = await noteStore.get(existing.id);
-          keptQa = hasQaSection(latest?.contentMd ?? existing.contentMd);
-          finalMd = mergeCourseIntoNote(latest?.contentMd ?? existing.contentMd, courseMd);
+          const latest = await noteStore.get(existing.noteKey);
+          const base = latest ?? conflict;
+          keptQa = hasQaSection(base.contentMd);
+          finalMd = mergeCourseIntoNote(base.contentMd, courseMd);
           const saved = await noteStore.save(
-            existing.id,
+            existing.noteKey,
             { contentMd: finalMd, blocks, style, title },
-            { expectedRev: latest?.rev ?? (existing.rev ?? 1) },
+            {
+              expectedRev: base.rev,
+              ...(base.contentHash !== undefined
+                ? { expectedContentHash: base.contentHash }
+                : {}),
+            },
           );
-          noteId = saved.id;
+          noteKey = saved.noteKey;
+          noteRowId = saved.id;
           noteRev = saved.rev;
           mergedIntoExisting = true;
         } catch (e2) {
-          setNoteNotice(`保存笔记失败：${(e2 as Error).message}`);
-          setSaveToast({ text: `保存笔记失败：${(e2 as Error).message}`, tone: 'error' });
+          const message = e2 instanceof Error ? e2.message : String(e2);
+          setNoteNotice(`保存笔记失败：${message}`);
+          setSaveToast({ text: `保存笔记失败：${message}`, tone: 'error' });
           return;
         }
       }
@@ -880,26 +979,36 @@ export default function App() {
         source: 'ai',
         style,
         blocks,
+        videoTitle: c.title,
+        ...(partTitle ? { partTitle } : {}),
+        owner: c.owner,
+        ...(c.cover ? { cover: c.cover } : {}),
+        duration: c.pages[c.p - 1]?.duration ?? c.duration,
       });
-      noteId = created.id;
-      noteRev = created.rev ?? 1;
+      noteKey = created.noteKey;
+      noteRowId = created.id;
+      noteRev = created.rev;
     }
     await loadNotes(c.bvid);
-    setActiveNoteId(noteId ?? null);
+    setActiveNoteKey(noteKey ?? null);
     noteRevRef.current = noteRev;
+    noteHashRef.current =
+      (await (noteKey ? noteStore.get(noteKey) : Promise.resolve(undefined)))?.contentHash;
     setDraft(finalMd);
     setSavedDraft(finalMd);
     setPreview(true);
     setSyncInfo(null);
-    void browser.runtime.sendMessage({ type: 'noteSaved', noteId }).catch(() => {});
-    if (noteId) void refreshSyncInfo(noteId);
+    if (noteRowId !== undefined) {
+      void browser.runtime.sendMessage({ type: 'noteSaved', noteId: noteRowId }).catch(() => {});
+      void refreshSyncInfo(noteRowId);
+    }
     setSaveToast({
       text: mergedIntoExisting
         ? keptQa
           ? '已更新到已有笔记（含追问）'
           : '已更新到已有笔记'
         : '已新建笔记',
-      noteId,
+      ...(noteKey !== undefined ? { noteRef: noteKey } : {}),
     });
     if (saveToastTimer.current) clearTimeout(saveToastTimer.current);
     saveToastTimer.current = setTimeout(() => setSaveToast(null), 3500);
@@ -931,7 +1040,7 @@ export default function App() {
       await flushDraft();
       const bvid = ctxRef.current?.bvid;
       if (bvid) await loadNotes(bvid);
-      setActiveNoteId(null);
+      setActiveNoteKey(null);
     })();
   };
 
@@ -940,7 +1049,7 @@ export default function App() {
   };
 
   const openCourse = async (course: LibraryCourse) => {
-    setLibraryNoteId(null);
+    setLibraryNoteKey(null);
     const row = await getCachedSummaryByStyle(
       course.bvid,
       course.latestCid,
@@ -1022,13 +1131,24 @@ export default function App() {
     saveToastTimer.current = setTimeout(() => setSaveToast(null), 3500);
   };
 
-  const removeNote = async (note: NoteRow) => {
-    if (!note.id || !confirm(`确定删除笔记「${note.title}」？`)) return;
-    await noteStore.remove(note.id);
-    showToast(`已删除笔记「${note.title}」`);
-    if (activeNoteId === note.id) {
-      setActiveNoteId(null);
+  const removeNote = async (note: NoteRecord) => {
+    if (!noteAccess?.canWrite) {
+      setNoteNotice('当前目录不可写，无法删除笔记文件。请先在设置页恢复目录授权。');
+      return;
+    }
+    if (!confirm(`确定删除笔记「${note.title}」？`)) return;
+    try {
+      await noteStore.remove(note.noteKey);
+      showToast(`已删除笔记「${note.title}」`);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setNoteNotice(`删除笔记失败：${message}`);
+      return;
+    }
+    if (activeNoteKey === note.noteKey) {
+      setActiveNoteKey(null);
       noteRevRef.current = 1;
+      noteHashRef.current = undefined;
       setDraft('');
       setSavedDraft('');
       setSyncInfo(null);
@@ -1038,8 +1158,11 @@ export default function App() {
   };
 
   const syncNow = async (force: boolean) => {
-    const id = activeNoteIdRef.current;
-    if (!id) return;
+    const id = activeNoteRowIdRef.current;
+    if (!id) {
+      setNoteNotice('文件化笔记的外部同步尚未接入（本地文件已保存）。');
+      return;
+    }
     setSyncBusy(true);
     try {
       await flushDraft();
@@ -1232,11 +1355,13 @@ export default function App() {
                   <div className="mt-3 space-y-1">
                     <p className="text-xs font-medium text-ink-2 dark:text-ink-2-dark">笔记</p>
                     {viewing.notes.map((n) => (
-                      <div key={n.id}>
+                      <div key={n.noteKey}>
                         <button
                           type="button"
                           onClick={() =>
-                            setLibraryNoteId(libraryNoteId === n.id ? null : (n.id ?? null))
+                            setLibraryNoteKey(
+                              libraryNoteKey === n.noteKey ? null : n.noteKey,
+                            )
                           }
                           className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
                         >
@@ -1245,7 +1370,8 @@ export default function App() {
                             {new Date(n.updatedAt).toLocaleDateString('zh-CN')}
                           </span>
                         </button>
-                        {libraryNoteId === n.id && (
+                        {libraryNoteKey === n.noteKey &&
+                          (noteAccess?.canReadContent ?? true) && (
                           <div className="border-t border-line dark:border-line-dark px-2 py-2">
                             <div className="max-h-72 overflow-y-auto">
                               <MarkdownPreview
@@ -1632,6 +1758,14 @@ export default function App() {
                 </p>
               )}
 
+              {noteAccess && noteAccess.mode !== 'file' && (
+                <p className="text-[11px] text-ink-3 dark:text-ink-3-dark">
+                  {noteAccess.mode === 'dexie-preview'
+                    ? '尚未绑定笔记目录：以下是 Dexie 存量预览（只读）。绑定目录后笔记会保存为 Markdown 文件。'
+                    : '笔记目录当前不可用：只显示索引元数据，正文与写入均不可用。请到设置页重新授权。'}
+                </p>
+              )}
+
               {notes.length === 0 && (
                 <p className="text-xs text-ink-2 dark:text-ink-2-dark">
                   当前视频还没有笔记。完成分析后点击「存为笔记」即可生成。
@@ -1641,10 +1775,10 @@ export default function App() {
               {notes.length > 0 && (
                 <ul className="space-y-1">
                   {notes.map((n) => (
-                    <li key={n.id}>
+                    <li key={n.noteKey}>
                       <div
                         className={`flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors ${
-                          n.id === activeNoteId
+                          n.noteKey === activeNoteKey
                             ? 'bg-brand-soft dark:bg-brand-soft-dark'
                             : 'hover:bg-surface-2 dark:hover:bg-surface-2-dark'
                         }`}
@@ -1652,7 +1786,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() =>
-                            n.id === activeNoteId ? collapseNote() : void selectNote(n)
+                            n.noteKey === activeNoteKey ? collapseNote() : void selectNote(n)
                           }
                           className="min-w-0 flex-1 text-left cursor-pointer"
                         >
@@ -1663,17 +1797,19 @@ export default function App() {
                             {hasQaSection(n.contentMd) ? ' · 含追问' : ''}
                           </span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void removeNote(n)}
-                          className="shrink-0 text-ink-3 dark:text-ink-3-dark hover:text-red-500 dark:hover:text-red-400 transition-colors cursor-pointer"
-                          title="删除笔记"
-                        >
-                          <Trash2Icon size={12} />
-                        </button>
+                        {(noteAccess?.canWrite ?? true) && (
+                          <button
+                            type="button"
+                            onClick={() => void removeNote(n)}
+                            className="shrink-0 text-ink-3 dark:text-ink-3-dark hover:text-red-500 dark:hover:text-red-400 transition-colors cursor-pointer"
+                            title="删除笔记"
+                          >
+                            <Trash2Icon size={12} />
+                          </button>
+                        )}
                       </div>
 
-                      {n.id === activeNoteId && activeNote && (
+                      {n.noteKey === activeNoteKey && activeNote && (
                         <div className="space-y-2 border-t border-line dark:border-line-dark px-2 pt-3 pb-2">
                           <div className="flex items-center justify-between gap-2">
                             <p className="flex-1 min-w-0 truncate text-xs font-medium">
@@ -1692,16 +1828,19 @@ export default function App() {
                             >
                               {preview ? '编辑' : '预览'}
                             </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={syncBusy}
-                              onClick={() => void syncNow(false)}
-                            >
-                              <CloudUploadIcon size={12} />
-                              {syncBusy ? '同步中…' : '同步到知识库'}
-                            </Button>
-                            {syncInfo?.syncStatus === 'conflict' && (
+                            {activeNote.id !== undefined && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={syncBusy}
+                                onClick={() => void syncNow(false)}
+                              >
+                                <CloudUploadIcon size={12} />
+                                {syncBusy ? '同步中…' : '同步到知识库'}
+                              </Button>
+                            )}
+                            {activeNote.id !== undefined &&
+                              syncInfo?.syncStatus === 'conflict' && (
                               <Button
                                 variant="dangerGhost"
                                 size="sm"
@@ -1720,7 +1859,11 @@ export default function App() {
                             </p>
                           )}
 
-                          {preview ? (
+                          {!(noteAccess?.canReadContent ?? true) ? (
+                            <p className="text-xs text-ink-2 dark:text-ink-2-dark">
+                              目录不可用，正文暂不可读取。请在设置页重新授权后重试。
+                            </p>
+                          ) : preview ? (
                             <div className="max-h-80 overflow-y-auto rounded-[10px] border border-line dark:border-line-dark p-3">
                               <MarkdownPreview
                                 markdown={
@@ -1737,21 +1880,31 @@ export default function App() {
                               onChange={(e) => onDraftChange(e.target.value)}
                               rows={12}
                               spellCheck={false}
+                              readOnly={!(noteAccess?.canWrite ?? true)}
                               className="min-h-[160px] w-full resize-y rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-3 py-2 font-mono text-xs leading-relaxed text-ink dark:text-ink-dark placeholder:text-ink-3 dark:placeholder:text-ink-3-dark outline-none transition-colors duration-150 focus:border-brand-500 focus:ring-2 focus:ring-brand-ring dark:focus:ring-brand-ring-dark"
-                              placeholder="用 Markdown 记录你的笔记…"
+                              placeholder={
+                                noteAccess?.canWrite ?? true
+                                  ? '用 Markdown 记录你的笔记…'
+                                  : '只读预览：绑定并授权笔记目录后才能编辑'
+                              }
                             />
                           )}
 
-                          {preview && activeNote.blocks && activeNote.blocks.length > 0 && (
-                            <VisualBlocks blocks={activeNote.blocks} onSeek={seek} />
-                          )}
+                          {preview &&
+                            (noteAccess?.canReadContent ?? true) &&
+                            activeNote.blocks &&
+                            activeNote.blocks.length > 0 && (
+                              <VisualBlocks blocks={activeNote.blocks} onSeek={seek} />
+                            )}
 
                           <p className="text-[11px] text-ink-3 dark:text-ink-3-dark">
-                            {saving
-                              ? '保存中…'
-                              : draft !== savedDraft
-                                ? '编辑中…（停止输入 1 秒后自动保存）'
-                                : '已自动保存'}
+                            {!(noteAccess?.canWrite ?? true)
+                              ? '只读（未绑定可写目录）'
+                              : saving
+                                ? '保存中…'
+                                : draft !== savedDraft
+                                  ? '编辑中…（停止输入 1 秒后自动保存）'
+                                  : '已自动保存'}
                           </p>
                         </div>
                       )}
@@ -1774,11 +1927,11 @@ export default function App() {
             ) : (
               <ul className="space-y-1">
                 {allNotes.map((n) => (
-                  <li key={n.id}>
+                  <li key={n.noteKey}>
                     <button
                       type="button"
                       onClick={() =>
-                        setAllNoteId(allNoteId === n.id ? null : (n.id ?? null))
+                        setAllNoteKey(allNoteKey === n.noteKey ? null : n.noteKey)
                       }
                       className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
                     >
@@ -1788,26 +1941,27 @@ export default function App() {
                         {n.style ? ` · ${noteStyleLabel(n.style)}` : ''}
                       </span>
                     </button>
-                    {allNoteId === n.id && (
-                      <div className="border-t border-line dark:border-line-dark px-2 py-2">
-                        <div className="max-h-80 overflow-y-auto">
-                          <MarkdownPreview
-                            markdown={
-                              n.blocks?.length
-                                ? stripBlocksFromContent(n.contentMd, n.blocks)
-                                : n.contentMd
-                            }
-                            onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
-                          />
+                    {allNoteKey === n.noteKey &&
+                      (noteAccess?.canReadContent ?? true) && (
+                        <div className="border-t border-line dark:border-line-dark px-2 py-2">
+                          <div className="max-h-80 overflow-y-auto">
+                            <MarkdownPreview
+                              markdown={
+                                n.blocks?.length
+                                  ? stripBlocksFromContent(n.contentMd, n.blocks)
+                                  : n.contentMd
+                              }
+                              onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
+                            />
+                          </div>
+                          {n.blocks && n.blocks.length > 0 && (
+                            <VisualBlocks
+                              blocks={n.blocks}
+                              onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
+                            />
+                          )}
                         </div>
-                        {n.blocks && n.blocks.length > 0 && (
-                          <VisualBlocks
-                            blocks={n.blocks}
-                            onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
-                          />
-                        )}
-                      </div>
-                    )}
+                      )}
                   </li>
                 ))}
               </ul>
@@ -1831,13 +1985,13 @@ export default function App() {
               <CheckIcon size={14} className="shrink-0 text-emerald-500" />
             )}
             <span className="text-ink dark:text-ink-dark">{saveToast.text}</span>
-            {saveToast.noteId !== undefined && (
+            {saveToast.noteRef !== undefined && (
               <button
                 type="button"
                 onClick={() => {
-                  const id = saveToast.noteId;
+                  const ref = saveToast.noteRef;
                   setSaveToast(null);
-                  void openNotes(id);
+                  void openNotes(ref);
                 }}
                 className="font-medium text-brand-500 dark:text-brand-300 hover:underline cursor-pointer"
               >

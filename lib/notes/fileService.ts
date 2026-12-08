@@ -3,12 +3,30 @@
  *
  * - 写入/删除经同一个串行队列（FIFO，一次一个 op），不交错、不产生半写文件；
  * - 读取与列目录直连目录句柄，不进队列；
+ * - `saveNoteFile` 是复合队列 op：一次排队完成「读当前文件 → 校验 rev+contentHash
+ *   → 合并 frontmatter → 写 blocks sidecar → 写主文件」，避免 readText+writeText
+ *   拼接出的交错窗口（另一个写者可在两步之间提交）；
  * - 目录句柄由注入的 provider 提供（真实环境来自 Dexie `bindingDir` 表），
  *   权限/目录不可用时 provider 抛 FileServiceError，写入失败关闭；
  * - 所有路径都相对笔记目录（绑定目录下的 BiliNote/），不接受绝对路径或 `..`。
  *
  * 该模块不依赖真实 offscreen / FSA：fake 目录句柄即可测试。
  */
+import type { VisualBlock } from '../summarize/types';
+import {
+  blocksSidecarPath,
+  parseBlocksSidecar,
+  serializeBlocksSidecar,
+} from './blocksSidecar';
+import { computeContentHash } from './contentHash';
+import {
+  createNoteFile,
+  parseNoteFile,
+  readNoteMeta,
+  serializeNoteFile,
+  updateNoteMeta,
+  type NoteFrontmatterMeta,
+} from './frontmatter';
 
 export type FileServiceErrorCode =
   | 'unconfigured'
@@ -19,6 +37,7 @@ export type FileServiceErrorCode =
   | 'invalid-path'
   | 'unsupported'
   | 'invalid-request'
+  | 'conflict'
   | 'io'
   | 'offscreen-unavailable';
 
@@ -30,6 +49,27 @@ export class FileServiceError extends Error {
     super(message);
     this.name = 'FileServiceError';
     this.code = code;
+  }
+}
+
+/**
+ * 保存冲突：文件在手写者读取之后被改过（rev 或 contentHash 不匹配）。
+ * 携带磁盘上的最新正文，调用方可原样展示「重新加载 / 用我的版本覆盖」。
+ */
+export class FileConflictError extends FileServiceError {
+  readonly latest?: string;
+  readonly latestRev?: number;
+  readonly latestContentHash?: string;
+
+  constructor(
+    message: string,
+    details: { latest?: string; rev?: number; contentHash?: string } = {},
+  ) {
+    super('conflict', message);
+    this.name = 'FileConflictError';
+    this.latest = details.latest;
+    this.latestRev = details.rev;
+    this.latestContentHash = details.contentHash;
   }
 }
 
@@ -75,11 +115,7 @@ function errorText(error: unknown): string {
 }
 
 /** 把 FSA 异常翻译成带可读信息的 FileServiceError */
-function mapFsError(
-  error: unknown,
-  action: string,
-  path: string,
-): FileServiceError {
+function mapFsError(error: unknown, action: string, path: string): FileServiceError {
   if (error instanceof FileServiceError) return error;
   const name = error instanceof Error ? error.name : '';
   if (name === 'NotFoundError') {
@@ -171,9 +207,35 @@ export function createSerialQueue(): SerialQueue {
   };
 }
 
+/** saveNoteFile 的入参：客户端只提交内容与元数据，版本合并/校验在队列内完成 */
+export interface SaveNoteFileInput {
+  /** 新正文（不含 frontmatter）；缺省保留文件里的正文 */
+  content?: string;
+  /** 要写入的插件键；未提供的键保留文件现值 */
+  meta: Partial<NoteFrontmatterMeta>;
+  /** undefined = 不改 sidecar；[] = 删除 sidecar；否则整体写入 */
+  blocks?: VisualBlock[];
+  /** 期望的当前 rev；0 表示期望文件不存在（创建） */
+  expectedRev?: number;
+  /** 期望的当前 contentHash（与 rev 一起构成完整 CAS） */
+  expectedContentHash?: string;
+  /** 冲突时用我的版本覆盖（旧文件进历史由后续 ticket 负责） */
+  force?: boolean;
+}
+
+export interface SaveNoteFileResult {
+  created: boolean;
+  meta: NoteFrontmatterMeta;
+}
+
 export interface FileService {
   readText(path: FilePath): Promise<string>;
   writeText(path: FilePath, content: string): Promise<void>;
+  /**
+   * 复合 CAS 保存：读当前文件 → 校验 rev+contentHash → 合并 frontmatter →
+   * 写 sidecar → 写主文件。返回写入后的完整元数据（含新 rev/contentHash）。
+   */
+  saveNoteFile(path: FilePath, input: SaveNoteFileInput): Promise<SaveNoteFileResult>;
   listDirectory(path?: FilePath, options?: { depth?: number }): Promise<FileEntry[]>;
   remove(path: FilePath, options?: { recursive?: boolean }): Promise<void>;
   whenIdle(): Promise<void>;
@@ -191,7 +253,7 @@ async function resolveParent(
       create ? { create: true } : undefined,
     );
   }
-  return { directory, name: segments[segments.length - 1] };
+  return { directory, name: segments[segments.length - 1]! };
 }
 
 async function collectEntries(
@@ -214,6 +276,124 @@ async function collectEntries(
   }
 }
 
+async function readTextAt(
+  root: NotesDirectoryHandle,
+  segments: readonly string[],
+): Promise<string> {
+  const { directory, name } = await resolveParent(root, segments, false);
+  const file = await directory.getFileHandle(name);
+  const data = await file.getFile();
+  return data.text();
+}
+
+/** 读取笔记文件；不存在时返回 undefined（用于创建/CAS 判断） */
+async function readOptionalTextAt(
+  root: NotesDirectoryHandle,
+  segments: readonly string[],
+): Promise<string | undefined> {
+  try {
+    return await readTextAt(root, segments);
+  } catch (error) {
+    if (error instanceof FileServiceError) throw error;
+    if (error instanceof Error && error.name === 'NotFoundError') return undefined;
+    throw mapFsError(error, '读取笔记文件', pathLabel(segments));
+  }
+}
+
+async function writeTextAt(
+  root: NotesDirectoryHandle,
+  segments: readonly string[],
+  content: string,
+): Promise<void> {
+  const label = pathLabel(segments);
+  const { directory, name } = await resolveParent(root, segments, true);
+  const file = await directory.getFileHandle(name, { create: true });
+  const writable = await file.createWritable();
+  try {
+    await writable.write(content);
+    await writable.close();
+  } catch (error) {
+    // close 未成功 = 未提交；abort 丢弃写入流，旧文件保持完整
+    try {
+      await writable.abort?.();
+    } catch {
+      // 写入流可能已关闭，abort 失败不影响「未提交」的事实
+    }
+    throw new FileServiceError(
+      'io',
+      `写入笔记文件失败，改动未提交：${label}（${errorText(error)}）`,
+    );
+  }
+}
+
+async function removeAt(
+  root: NotesDirectoryHandle,
+  segments: readonly string[],
+  recursive: boolean,
+): Promise<void> {
+  const { directory, name } = await resolveParent(root, segments, false);
+  await directory.removeEntry(name, { recursive });
+}
+
+/** 读取 sidecar；不存在返回 undefined；存在但无法解析时报错（避免静默丢块） */
+async function readBlocksAt(
+  root: NotesDirectoryHandle,
+  segments: readonly string[],
+): Promise<VisualBlock[] | undefined> {
+  const text = await readOptionalTextAt(root, segments);
+  if (text === undefined) return undefined;
+  const blocks = parseBlocksSidecar(text);
+  if (blocks === undefined) {
+    throw new FileServiceError(
+      'io',
+      `可视化块 sidecar 无法解析：${pathLabel(segments)}`,
+    );
+  }
+  return blocks;
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof Error && error.name === 'NotFoundError';
+}
+
+/** 合并 frontmatter：客户端未提供的插件键保留文件现值；rev 由服务端推进 */
+function mergeMeta(
+  current: NoteFrontmatterMeta | undefined,
+  patch: Partial<NoteFrontmatterMeta>,
+  updatedAt: number,
+  rev: number,
+): NoteFrontmatterMeta {
+  const noteKey = patch.noteKey ?? current?.noteKey;
+  if (!noteKey) {
+    throw new FileServiceError('invalid-request', '保存笔记缺少 noteKey');
+  }
+  const createdAt = patch.createdAt ?? current?.createdAt ?? updatedAt;
+  const style = patch.style ?? current?.style ?? 'standard';
+  const merged: NoteFrontmatterMeta = {
+    noteKey,
+    bvid: patch.bvid ?? current?.bvid ?? '',
+    cid: patch.cid ?? current?.cid ?? 0,
+    style,
+    title: patch.title ?? current?.title ?? '',
+    template: patch.template ?? current?.template ?? 'blank',
+    source: patch.source ?? current?.source ?? 'manual',
+    createdAt,
+    updatedAt,
+    rev,
+    contentHash: '',
+  };
+  // 可选键：patch 显式提供则覆盖（undefined 表示清空），否则保留现值
+  const partTitle = 'partTitle' in patch ? patch.partTitle : current?.partTitle;
+  if (partTitle !== undefined) merged.partTitle = partTitle;
+  const owner = 'owner' in patch ? patch.owner : current?.owner;
+  if (owner !== undefined) merged.owner = owner;
+  const cover = 'cover' in patch ? patch.cover : current?.cover;
+  if (cover !== undefined) merged.cover = cover;
+  const duration = 'duration' in patch ? patch.duration : current?.duration;
+  if (duration !== undefined) merged.duration = duration;
+  return merged;
+}
+
 /**
  * 创建文件服务。`provider` 每次操作都会重新解析目录与权限：
  * 权限在队列等待期间被收回时，排队中的写也会失败而不是写入缓存。
@@ -227,10 +407,7 @@ export function createFileService(provider: NotesDirectoryProvider): FileService
       const label = pathLabel(segments);
       const root = await provider.getDirectory();
       try {
-        const { directory, name } = await resolveParent(root, segments, false);
-        const file = await directory.getFileHandle(name);
-        const data = await file.getFile();
-        return await data.text();
+        return await readTextAt(root, segments);
       } catch (error) {
         throw mapFsError(error, '读取笔记文件', label);
       }
@@ -242,26 +419,106 @@ export function createFileService(provider: NotesDirectoryProvider): FileService
       await queue.run(async () => {
         const root = await provider.getDirectory();
         try {
-          const { directory, name } = await resolveParent(root, segments, true);
-          const file = await directory.getFileHandle(name, { create: true });
-          const writable = await file.createWritable();
-          try {
-            await writable.write(content);
-            await writable.close();
-          } catch (error) {
-            // close 未成功 = 未提交；abort 丢弃写入流，旧文件保持完整
-            try {
-              await writable.abort?.();
-            } catch {
-              // 写入流可能已关闭，abort 失败不影响「未提交」的事实
-            }
-            throw new FileServiceError(
-              'io',
-              `写入笔记文件失败，改动未提交：${label}（${errorText(error)}）`,
-            );
-          }
+          await writeTextAt(root, segments, content);
         } catch (error) {
           throw mapFsError(error, '写入笔记文件', label);
+        }
+      });
+    },
+
+    async saveNoteFile(path: FilePath, input: SaveNoteFileInput): Promise<SaveNoteFileResult> {
+      const segments = normalizeFilePath(path);
+      const label = pathLabel(segments);
+      return queue.run(async () => {
+        const root = await provider.getDirectory();
+        try {
+          const blocksSegments = blocksSidecarPath(segments);
+          const currentText = await readOptionalTextAt(root, segments);
+          const created = currentText === undefined;
+
+          const currentDoc = currentText === undefined ? undefined : parseNoteFile(currentText);
+          if (currentText !== undefined && !currentDoc) {
+            throw new FileServiceError(
+              'invalid-request',
+              `目标文件不是带 frontmatter 的笔记文件，拒绝覆盖：${label}`,
+            );
+          }
+          const currentMeta = currentDoc ? readNoteMeta(currentDoc) : undefined;
+          if (currentText !== undefined && !currentMeta) {
+            throw new FileServiceError(
+              'invalid-request',
+              `目标文件缺少 BiliNote frontmatter（noteKey/bvid/cid），拒绝覆盖：${label}`,
+            );
+          }
+
+          const revMismatch =
+            input.expectedRev !== undefined &&
+            (created ? input.expectedRev !== 0 : currentMeta?.rev !== input.expectedRev);
+
+          // 文件完整性：frontmatter 的 contentHash 必须与正文/blocks 重新计算的结果一致。
+          // 外部编辑器改了正文但没更新 hash 时，这里能发现「看似 rev 未变」的冲突。
+          const currentBlocks = currentDoc
+            ? await readBlocksAt(root, blocksSegments)
+            : undefined;
+          const currentHash =
+            currentMeta && currentDoc
+              ? computeContentHash({
+                  meta: currentMeta,
+                  body: currentDoc.body,
+                  blocks: currentBlocks,
+                })
+              : undefined;
+          const tampered = currentHash !== undefined && currentHash !== currentMeta?.contentHash;
+
+          const hashMismatch =
+            input.expectedContentHash !== undefined &&
+            (created || currentHash !== input.expectedContentHash);
+
+          if ((revMismatch || hashMismatch || tampered) && !input.force) {
+            throw new FileConflictError(
+              `笔记文件已被其他写入修改，请重新加载后重试：${label}`,
+              {
+                latest: currentText,
+                rev: currentMeta?.rev,
+                contentHash: currentMeta?.contentHash,
+              },
+            );
+          }
+
+          const updatedAt = input.meta.updatedAt ?? Date.now();
+          const rev = created ? 1 : (currentMeta?.rev ?? 0) + 1;
+          const meta = mergeMeta(currentMeta, input.meta, updatedAt, rev);
+          const body = input.content ?? currentDoc?.body ?? '';
+          const blocks =
+            input.blocks !== undefined
+              ? input.blocks.length > 0
+                ? input.blocks
+                : undefined
+              : currentBlocks;
+          meta.contentHash = computeContentHash({ meta, body, blocks });
+
+          const doc = currentDoc
+            ? updateNoteMeta({ entries: currentDoc.entries, body }, meta)
+            : createNoteFile(meta, body);
+
+          // sidecar 先写、主文件最后提交：正文/版本/hash 以主文件为准。
+          // 主文件写失败时 sidecar 可能已更新，但下次保存会按主文件的 hash 重新覆盖。
+          if (input.blocks !== undefined) {
+            if (blocks) {
+              await writeTextAt(root, blocksSegments, serializeBlocksSidecar(blocks));
+            } else {
+              try {
+                await removeAt(root, blocksSegments, false);
+              } catch (error) {
+                if (!isNotFound(error)) throw error;
+              }
+            }
+          }
+          await writeTextAt(root, segments, serializeNoteFile(doc));
+
+          return { created, meta };
+        } catch (error) {
+          throw mapFsError(error, '保存笔记文件', label);
         }
       });
     },
@@ -299,8 +556,7 @@ export function createFileService(provider: NotesDirectoryProvider): FileService
       await queue.run(async () => {
         const root = await provider.getDirectory();
         try {
-          const { directory, name } = await resolveParent(root, segments, false);
-          await directory.removeEntry(name, { recursive: options.recursive ?? false });
+          await removeAt(root, segments, options.recursive ?? false);
         } catch (error) {
           throw mapFsError(error, '删除笔记文件', label);
         }
