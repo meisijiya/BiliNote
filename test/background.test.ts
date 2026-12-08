@@ -183,7 +183,7 @@ vi.mock('../lib/storage', async (importOriginal) => {
 
 // ---------- 被测入口与真实数据层 ----------
 
-import backgroundMain from '../entrypoints/background';
+import backgroundMain, { autoSyncScheduler } from '../entrypoints/background';
 import {
   addProfile,
   db,
@@ -427,6 +427,7 @@ beforeEach(async () => {
   control.conflictAtSaveCall = 0;
   control.saveNoteFileCalls = 0;
   control.sentMessages = [];
+  autoSyncScheduler.cancelAll();
   buildNoteStore();
 });
 
@@ -865,11 +866,43 @@ describe('CHAT_PORT 契约', () => {
     expect(written.noteKey).toBe(noteKey);
     expect(await noteFileContent(noteKey)).toContain('课程答案');
     expect(await noteFileRev(noteKey)).toBeGreaterThanOrEqual(2); // 创建 rev=1，追加后 +1
+    // 回答写入成功后会话目标同步回写（ChatView「查看笔记」依赖它）
+    const sessions = await db.chatSessions.toArray();
+    expect(sessions[0]?.targetNoteKey).toBe(noteKey);
     // 首次提问时还没有笔记文件：context-ready 明确告知省略摘录
     const readyNote = (ready as { noteContext?: { excerptIncluded: boolean; reason?: string } })
       .noteContext;
     expect(readyNote?.excerptIncluded).toBe(false);
     expect(readyNote?.reason).toContain('不存在');
+  });
+
+  it('聊天追加成功 → 排期一次 15s 防抖自动同步（autoSyncNotion 关闭时不排期）', async () => {
+    control.chatRounds = [
+      { deltas: ['第一次'], outcome: OK_OUTCOME },
+      { deltas: ['第二次'], outcome: OK_OUTCOME },
+    ];
+    const port = connectPort(CHAT_PORT);
+    const noteKey = 'BV1chat-55-standard';
+
+    // 默认关闭：不排期
+    ask(port, { clientRequestId: 'r-autosync-off' });
+    await waitForEvent(port, 'answer-done');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(autoSyncScheduler.pending()).not.toContain(noteKey);
+
+    // 开启后，同一 noteKey 连续两次追加只合并为一个待执行同步
+    await setPrefs({ autoSyncNotion: true });
+    const port2 = connectPort(CHAT_PORT);
+    ask(port2, { clientRequestId: 'r-autosync-1' });
+    await waitForEvent(port2, 'answer-done');
+    await vi.waitFor(() => expect(autoSyncScheduler.pending()).toContain(noteKey));
+    ask(port2, { clientRequestId: 'r-autosync-2' });
+    await vi.waitFor(() =>
+      expect(port2.events.filter((e) => e.type === 'answer-done')).toHaveLength(2),
+    );
+    expect(autoSyncScheduler.pending()).toEqual([noteKey]);
+    autoSyncScheduler.cancelAll();
+    expect(control.syncCalls).toEqual([]); // 15s 窗口内未触发远端写入
   });
 
   it('chatUpdateTopicAnchor：立即把话题锚点改为当前播放进度', async () => {

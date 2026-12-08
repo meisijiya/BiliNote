@@ -12,8 +12,8 @@
  * - `unindexed`：文件有、索引没有（重新绑定目录/清空索引后扫描到的新文件）。
  *
  * 用户动作都遵守「不自动删文件」：
- * - 重复键选正式条目：其余副本整组移入 `.trash/`（**不动**该 noteKey 的 `.history/`），
- *   或改写其 frontmatter noteKey 保留为独立笔记；
+ * - 重复键选正式条目：其余副本整组移入 `.trash/`（**不动**该 noteKey 的 `.history/`）。
+ *   bvid-cid-style 是唯一身份，不给副本改写 noteKey 另立门户；
  * - 文件缺失：只移除索引，`.history/` 原样保留；
  * - 标题变化不会重命名文件（本模块从不按标题推导路径）。
  */
@@ -21,13 +21,10 @@ import type { EntityTable } from 'dexie';
 import type { NoteIndexRow } from '../storage/db';
 import type { VisualBlock } from '../summarize/types';
 import { blocksSidecarPath, parseBlocksSidecar } from './blocksSidecar';
-import { computeContentHash } from './contentHash';
 import { FileServiceError, type FileService } from './fileService';
 import {
   parseNoteFile,
   readNoteMeta,
-  serializeNoteFile,
-  updateNoteMeta,
   type NoteFileDocument,
   type NoteFrontmatterMeta,
 } from './frontmatter';
@@ -454,63 +451,3 @@ export async function keepDuplicateAsOfficial(
   return { trashed, skipped, indexRow };
 }
 
-/**
- * 重复副本的新 noteKey 规则：`<原 noteKey>~<n>`，n 从 2 起取最小未占用值。
- * bvid/cid/style 不变，身份仍是 frontmatter 的 noteKey；该键不再是
- * `<bvid>-<cid>-<style>` 形状，只用于保留副本，不参与「按身份新建」。
- */
-export function suggestDuplicateNoteKey(
-  baseKey: string,
-  taken: Iterable<string> = [],
-): string {
-  const used = new Set(taken);
-  let n = 2;
-  while (used.has(`${baseKey}~${n}`)) n += 1;
-  return `${baseKey}~${n}`;
-}
-
-export interface AssignNewKeyResult {
-  noteKey: string;
-  indexRow: NoteIndexRow;
-}
-
-/**
- * 重复 noteKey：把一份副本改写成新的 noteKey 保留为独立笔记（不移动文件）。
- * 正文、sidecar 与未知 frontmatter 键原样保留，只更新 noteKey/rev/updatedAt/contentHash。
- */
-export async function assignDuplicateNewNoteKey(
-  deps: ExternalNoteDeps,
-  input: { noteKey: string; path: readonly string[] },
-): Promise<AssignNewKeyResult> {
-  const now = deps.now ?? Date.now;
-  const path = [...input.path];
-  const loaded = await loadNoteAt(deps.files, path);
-  if (loaded.meta.noteKey !== input.noteKey) {
-    throw new FileServiceError(
-      'invalid-request',
-      `文件 frontmatter 是 ${loaded.meta.noteKey}，不是 ${input.noteKey}：${path.join('/')}`,
-    );
-  }
-
-  const taken = new Set<string>(await deps.index.toCollection().primaryKeys());
-  const nextKey = suggestDuplicateNoteKey(loaded.meta.noteKey, taken);
-  const nextMeta: NoteFrontmatterMeta = {
-    ...loaded.meta,
-    noteKey: nextKey,
-    rev: loaded.meta.rev + 1,
-    updatedAt: now(),
-    contentHash: '',
-  };
-  nextMeta.contentHash = computeContentHash({
-    meta: nextMeta,
-    body: loaded.body,
-    ...(loaded.blocks ? { blocks: loaded.blocks } : {}),
-  });
-
-  const nextDoc = updateNoteMeta(loaded.doc, nextMeta);
-  await deps.files.writeText(path, serializeNoteFile(nextDoc));
-
-  const indexRow = buildNoteIndexRow(nextMeta, path, loaded.hasBlocks, now());
-  await deps.index.put(indexRow);
-  return { noteKey: nextKey, indexRow };
-}

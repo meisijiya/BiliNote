@@ -2,7 +2,7 @@
  * 外部文件变化面板（T15/#16）：重复 noteKey、文件缺失、可视化块可能过期。
  *
  * - 笔记列表页展示全部问题，笔记详情页只看当前笔记；
- * - 重复 noteKey 由用户选正式条目（其余副本进回收站）或给副本分配新键；
+ * - 重复 noteKey 由用户选正式条目，其余副本整组进回收站；
  * - 文件缺失只移除索引，`.history/` 历史版本以只读列表展示；
  * - blocks 过期只提示并保留 sidecar，不自动重建；
  * - 所有动作都不自动删除用户文件（回收站条目保留 30 天）。
@@ -25,7 +25,6 @@ interface NoteExternalIssuesProps {
     keepPath: string[],
     copyPaths: string[][],
   ) => Promise<void>;
-  onAssignNewKey: (noteKey: string, path: string[]) => Promise<void>;
   onRemoveMissing: (noteKey: string) => Promise<void>;
   loadHistory: (noteKey: string) => Promise<NoteHistoryVersion[]>;
 }
@@ -59,7 +58,6 @@ export default function NoteExternalIssues({
   activeNoteKey,
   onOpenNote,
   onKeepDuplicate,
-  onAssignNewKey,
   onRemoveMissing,
   loadHistory,
 }: NoteExternalIssuesProps) {
@@ -174,28 +172,12 @@ export default function NoteExternalIssues({
                       >
                         保留为正式条目
                       </Button>
-                      {!candidate.indexed && (
-                        <Button
-                          variant="link"
-                          size="sm"
-                          disabled={busy !== null}
-                          onClick={() =>
-                            void run(`${issue.noteKey}:key:${pathText}`, () =>
-                              onAssignNewKey(issue.noteKey, [...candidate.path]),
-                            )
-                          }
-                          title="改写这份副本的 frontmatter noteKey，保留为独立笔记"
-                        >
-                          分配新键
-                        </Button>
-                      )}
                     </div>
                   );
                 })}
                 <p className="text-[11px] text-ink-3 dark:text-ink-3-dark">
-                  「保留为正式条目」把其余副本移入回收站；「分配新键」把副本改成
-                  <code className="mx-1">{issue.noteKey}~2</code>
-                  形式的独立笔记，正文与文件都不动。
+                  笔记身份固定为 <code className="mx-1">bvid + cid + style</code>；
+                  请选择保留为正式条目的文件，其余副本会整组移入回收站（30 天内可恢复）。
                 </p>
               </div>
             )}

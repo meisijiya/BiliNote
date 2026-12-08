@@ -1,9 +1,15 @@
 // 文件化 NoteStore：create/save/get/list/remove 走文件服务，Dexie noteIndex 只存元数据
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { computeContentHash } from '../lib/notes/contentHash';
 import { createFileService } from '../lib/notes/fileService';
 import { createFileNoteStore, NoteFileConflictError } from '../lib/notes/fileNoteStore';
-import { parseNoteFile, readNoteMeta } from '../lib/notes/frontmatter';
+import {
+  createNoteFile,
+  parseNoteFile,
+  readNoteMeta,
+  serializeNoteFile,
+} from '../lib/notes/frontmatter';
 import { db } from '../lib/storage/db';
 import { fakeDirectoryHandle, type FakeDirectoryHandle } from './fakeDirectoryHandle';
 
@@ -90,6 +96,61 @@ describe('文件化笔记创建', () => {
   });
 });
 
+describe('重复 noteKey 副本（~N）保存', () => {
+  async function seedDuplicate() {
+    const note = await store.create(input());
+    const files = createFileService({ getDirectory: async () => dir });
+    const doc = parseNoteFile(noteFileAt(note.filePath!).content)!;
+    const dupKey = `${note.noteKey}~2`;
+    const baseMeta = { ...readNoteMeta(doc)!, noteKey: dupKey, contentHash: '' };
+    const meta = {
+      ...baseMeta,
+      contentHash: computeContentHash({ meta: baseMeta, body: doc.body }),
+    };
+    const dupText = serializeNoteFile(createNoteFile(meta, doc.body));
+    await files.writeText(['副本.md'], dupText);
+    await db.noteIndex.put({
+      ...(await db.noteIndex.get(note.noteKey))!,
+      noteKey: dupKey,
+      path: ['副本.md'],
+      rev: meta.rev,
+      contentHash: meta.contentHash,
+    });
+    return { note, dupKey, meta };
+  }
+
+  it('保存沿用记录已有的 ~N noteKey，不并回正式笔记', async () => {
+    const { note, dupKey, meta } = await seedDuplicate();
+    clock = 2_000;
+
+    const saved = await store.save(
+      dupKey,
+      { contentMd: '# 副本更新' },
+      { expectedRev: meta.rev, expectedContentHash: meta.contentHash },
+    );
+
+    expect(saved.noteKey).toBe(dupKey);
+    expect(await db.noteIndex.get(note.noteKey)).toBeDefined();
+    expect((await db.noteIndex.get(dupKey))?.path).toEqual(['副本.md']);
+    expect(readNoteMeta(parseNoteFile(noteFileAt(['副本.md']).content)!)?.noteKey).toBe(dupKey);
+  });
+
+  it('显式改风格才重键为 bvid-cid-style', async () => {
+    const { dupKey, meta } = await seedDuplicate();
+    clock = 2_000;
+
+    const saved = await store.save(
+      dupKey,
+      { style: 'brief' },
+      { expectedRev: meta.rev, expectedContentHash: meta.contentHash },
+    );
+
+    expect(saved.noteKey).toBe('BV1a-100-brief');
+    expect(await db.noteIndex.get(dupKey)).toBeUndefined();
+    expect(await db.noteIndex.get('BV1a-100-brief')).toBeDefined();
+  });
+});
+
 describe('文件化笔记读取与保存', () => {
   it('保存后重新读取内容一致，rev/contentHash/索引同步更新', async () => {
     const note = await store.create(input());
@@ -161,6 +222,22 @@ describe('文件化笔记读取与保存', () => {
   });
 });
 
+describe('笔记身份错误（kind + userMessage）', () => {
+  it('创建已存在 / 保存不存在都带稳定 kind 与用户文案', async () => {
+    await store.create(input());
+
+    const exists = await store.create(input()).catch((e) => e);
+    expect(exists).toMatchObject({ kind: 'already-exists' });
+    expect(String(exists.userMessage)).toContain('已存在');
+
+    const missing = await store
+      .save('BV1a-999-standard', { contentMd: '# x' })
+      .catch((e) => e);
+    expect(missing).toMatchObject({ kind: 'not-found' });
+    expect(String(missing.userMessage)).toContain('不存在');
+  });
+});
+
 describe('CAS 冲突与写失败', () => {
   it('rev 不匹配时抛冲突并携带最新文件，不写文件、不动索引', async () => {
     const note = await store.create(input());
@@ -177,6 +254,9 @@ describe('CAS 冲突与写失败', () => {
     expect(conflict.latest?.contentMd).toBe('# 别人先写了');
     expect(conflict.latest?.rev).toBe(2);
     expect(conflict.latestText).toContain('# 别人先写了');
+    // UI 只依赖 kind / userMessage，不解析错误子类
+    expect(conflict.kind).toBe('conflict');
+    expect(conflict.userMessage).toContain('冲突');
 
     expect(noteFileAt(note.filePath!).content).toBe(beforeDisk);
     expect(await db.noteIndex.get(note.noteKey)).toEqual(beforeRow);
@@ -229,14 +309,15 @@ describe('CAS 冲突与写失败', () => {
 });
 
 describe('Dexie 只存元数据', () => {
-  it('笔记读写只动文件与索引，不向 notes 表写入；旧版本表已不存在', async () => {
-    expect(db.tables.map((table) => table.name)).not.toContain('noteVersions');
+  it('笔记读写只动文件与索引；旧版本表保留为只读迁移源，不向它写入', async () => {
+    expect(db.tables.map((table) => table.name)).toContain('noteVersions');
 
     const note = await store.create(input());
     await store.save(note.noteKey, { contentMd: '# 第二版' }, { expectedRev: 1 });
     await store.remove(note.noteKey);
 
     expect(await db.notes.count()).toBe(0);
+    expect(await db.noteVersions.count()).toBe(0);
   });
 });
 

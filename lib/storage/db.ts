@@ -73,6 +73,17 @@ export interface NoteRow {
 }
 
 /**
+ * 旧 Dexie 笔记版本快照：只作为迁移源读取（写成 `.history/` 文件），迁移后不再写入。
+ * 不得在任何 Dexie 版本里删除该表，否则老库升级会丢掉全部历史版本。
+ */
+export interface NoteVersionRow {
+  id?: number;
+  noteId: number;
+  contentMd: string;
+  createdAt: number;
+}
+
+/**
  * 绑定的笔记根目录（单例行，id 固定为 'default'）。
  * handle 为 FSA 目录句柄，可结构化克隆存入 IndexedDB；只展示 name，不存绝对路径。
  */
@@ -132,8 +143,13 @@ export type NotionSyncStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'con
 /** 本地笔记 ↔ Notion 页面树映射（PRD 6.3 / F-07） */
 export interface NotionMappingRow {
   id?: number;
-  /** 笔记身份（noteKey）：同步映射一律以它定位 */
-  noteKey: string;
+  /**
+   * 旧引用：Dexie 笔记行号；仅升级前的旧映射有值，只读迁移源。
+   * 新映射一律写 noteKey，运行时不依赖该字段。
+   */
+  noteId?: number;
+  /** 笔记身份（noteKey）：新映射一律以它定位；旧行由迁移补写 */
+  noteKey?: string;
   /** 上次成功同步时的正文摘要（内容未变则跳过推送） */
   contentHash?: string;
   /** 课程页（视频标题）；首次同步前可能尚未创建 */
@@ -157,6 +173,7 @@ export const db = new Dexie('bilinote') as Dexie & {
   subtitles: EntityTable<SubtitleRow, 'id'>;
   summaries: EntityTable<SummaryRow, 'id'>;
   notes: EntityTable<NoteRow, 'id'>;
+  noteVersions: EntityTable<NoteVersionRow, 'id'>;
   bindingDir: EntityTable<BindingDirRow, 'id'>;
   noteIndex: EntityTable<NoteIndexRow, 'noteKey'>;
   pendingNoteWrites: EntityTable<PendingNoteWriteRow, 'id'>;
@@ -176,8 +193,10 @@ db.version(1).stores({
   notes: '++id, bvid, updatedAt',
 });
 
-// v2：新增 Notion 同步映射（纯加表，无数据迁移）
+// v2：新增旧笔记版本快照与 Notion 同步映射（纯加表，无数据迁移）。
+// noteVersions 现只作为 `.history/` 的迁移源保留，禁止在后续版本删除。
 db.version(2).stores({
+  noteVersions: '++id, noteId, createdAt',
   notionMappings: '++id, noteId, syncStatus',
 });
 
@@ -244,12 +263,13 @@ db.version(11).stores({
 });
 
 // v12（T16 收缩）：
-// - 历史版本唯一来源是 `.history/` 文件，删除旧版本快照表；
-// - 同步映射只以 noteKey 定位，删除旧数字 noteId 索引（旧行不再可查询）。
+// - 历史版本的唯一运行时来源是 `.history/` 文件；旧 `noteVersions` 表继续保留，
+//   只作为一次性迁移源读取（不得在此或任何版本删除，否则老库升级会丢历史）；
+// - 同步映射以 noteKey 定位；旧 noteId 索引同样保留，供迁移解析旧行后带用户离开。
 db.version(12).stores({
-  noteVersions: null,
-  notionMappings: '++id, noteKey, syncStatus',
-  connectorSync: '++id, noteKey, connectorId',
+  noteVersions: '++id, noteId, createdAt',
+  notionMappings: '++id, noteId, noteKey, syncStatus',
+  connectorSync: '++id, noteId, noteKey, connectorId',
 });
 
 // ---------- 学习事件 ----------
@@ -488,6 +508,8 @@ export async function getNotionMapping(noteKey: string): Promise<NotionMappingRo
 }
 
 export async function saveNotionMapping(row: NotionMappingRow): Promise<void> {
+  // 旧行只在迁移里按 noteId 合并，新写入必须带 noteKey（由调用方保证）
+  if (row.noteKey === undefined) return;
   const existing = await getNotionMapping(row.noteKey);
   const { id: _omit, ...changes } = row;
   if (existing) {
@@ -503,8 +525,10 @@ export type ConnectorSyncStatus = 'pending' | 'syncing' | 'synced' | 'error';
 /** 本地笔记 ↔ 非 Notion 连接器外部文档映射（知识连接 v1，讨论稿 §2） */
 export interface ConnectorSyncRow {
   id?: number;
-  /** 笔记身份（noteKey） */
-  noteKey: string;
+  /** 旧引用：Dexie 笔记行号；仅旧映射有值，只读迁移源 */
+  noteId?: number;
+  /** 笔记身份（noteKey）：新映射一律以它定位；旧行由迁移补写 */
+  noteKey?: string;
   /** ConnectorProfile.id */
   connectorId: string;
   /** 外部文档 id（MCP 返回的 pageId/docId，或 bridge 文件相对路径） */
@@ -522,11 +546,14 @@ export async function getConnectorSync(
   noteKey: string,
   connectorId?: string,
 ): Promise<ConnectorSyncRow | undefined> {
-  const rows = await db.connectorSync.where('noteKey').equals(noteKey).toArray();
+  const rows = (await db.connectorSync.where('noteKey').equals(noteKey).toArray()).filter(
+    (row): row is ConnectorSyncRow & { noteKey: string } => row.noteKey === noteKey,
+  );
   return connectorId ? rows.find((r) => r.connectorId === connectorId) : rows[0];
 }
 
 export async function saveConnectorSync(row: ConnectorSyncRow): Promise<void> {
+  if (row.noteKey === undefined) return;
   const existing = await getConnectorSync(row.noteKey, row.connectorId);
   const { id: _omit, ...changes } = row;
   if (existing) {

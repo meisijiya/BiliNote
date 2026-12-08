@@ -15,6 +15,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import {
   FileServiceError,
+  readOptionalTextAt,
+  writeTextAt,
   type DirectoryHandleLike,
   type FileHandleLike,
   type NotesDirectoryHandle,
@@ -142,10 +144,6 @@ function errorText(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error);
 }
 
-function isNotFoundError(error: unknown): boolean {
-  return error instanceof Error && error.name === 'NotFoundError';
-}
-
 function labelOf(path: readonly string[]): string {
   return path.join('/');
 }
@@ -190,58 +188,6 @@ async function walkFiles(
     await onFile(child as FileHandleLike, childPath);
     state.seen += 1;
     if (state.seen % state.yieldEvery === 0) await state.yieldFn();
-  }
-}
-
-async function resolveFile(
-  root: DirectoryHandleLike,
-  path: readonly string[],
-): Promise<FileHandleLike> {
-  let directory = root;
-  for (const segment of path.slice(0, -1)) {
-    directory = await directory.getDirectoryHandle(segment);
-  }
-  return directory.getFileHandle(path[path.length - 1]!);
-}
-
-async function readOptionalText(
-  root: DirectoryHandleLike,
-  path: readonly string[],
-): Promise<string | undefined> {
-  try {
-    const file = await resolveFile(root, path);
-    const data = await file.getFile();
-    return await data.text();
-  } catch (error) {
-    if (isNotFoundError(error)) return undefined;
-    throw error;
-  }
-}
-
-async function writeTextFile(
-  root: DirectoryHandleLike,
-  path: readonly string[],
-  content: string,
-): Promise<void> {
-  let directory = root;
-  for (const segment of path.slice(0, -1)) {
-    directory = await directory.getDirectoryHandle(segment, { create: true });
-  }
-  const file = await directory.getFileHandle(path[path.length - 1]!, { create: true });
-  const writable = await file.createWritable();
-  try {
-    await writable.write(content);
-    await writable.close();
-  } catch (error) {
-    try {
-      await writable.abort?.();
-    } catch {
-      // 写入流可能已关闭；abort 失败不影响「未提交」的事实
-    }
-    throw new FileServiceError(
-      'io',
-      `写入新目录失败，改动未提交：${labelOf(path)}（${errorText(error)}）`,
-    );
   }
 }
 
@@ -304,12 +250,12 @@ async function copyEntries(
       const sourceData = await entry.file.getFile();
       const sourceText = await sourceData.text();
       // 覆盖前先成功读出目标旧内容：读不到就不覆盖（失败关闭）
-      const existing = await readOptionalText(target, entry.path);
+      const existing = await readOptionalTextAt(target, entry.path);
       if (existing !== undefined && hashText(existing) === entry.hash) {
         skipped += 1;
       } else {
         if (existing !== undefined) overwritten += 1;
-        await writeTextFile(target, entry.path, sourceText);
+        await writeTextAt(target, entry.path, sourceText);
         copied += 1;
       }
     } catch (error) {

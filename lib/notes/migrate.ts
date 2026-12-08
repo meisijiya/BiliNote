@@ -17,7 +17,14 @@
  * 依赖全部注入（notes/index 表 + FileService），测试用 fake-indexeddb + fake 目录句柄。
  */
 import type { EntityTable } from 'dexie';
-import type { NoteIndexRow, NoteRow } from '../storage/db';
+import type { ChatSession } from '../chat/types';
+import type {
+  ConnectorSyncRow,
+  NoteIndexRow,
+  NoteRow,
+  NoteVersionRow,
+  NotionMappingRow,
+} from '../storage/db';
 import type { VisualBlock } from '../summarize/types';
 import {
   blocksSidecarPath,
@@ -40,6 +47,11 @@ import {
   type NoteFrontmatterMeta,
 } from './frontmatter';
 import { TRASH_DIR } from './history';
+import {
+  migrateNoteReferences,
+  type ReferenceMigrationReport,
+} from './migrateReferences';
+import { buildNoteIndexRow } from './noteIndexRow';
 import { makeNoteKey } from './noteKey';
 import { buildNoteFilePaths, safeSegment } from './safeSegment';
 import { DEFAULT_NOTE_STYLE } from './types';
@@ -106,6 +118,16 @@ export interface MigrationReport {
   conflicts: MigrationConflict[];
   /** 失败项，可直接重试 */
   failures: MigrationItemResult[];
+  /**
+   * 与笔记关联的旧引用迁移结果：
+   * 版本 → `.history/`、聊天目标 → noteKey、外部同步映射 → noteKey 并去重。
+   * 失败项不改动源数据、可直接重跑重试。
+   */
+  references: {
+    versions: ReferenceMigrationReport;
+    chatTargets: ReferenceMigrationReport;
+    mappings: ReferenceMigrationReport;
+  };
   counts: {
     /** 新写入的笔记文件（migrated + overwritten + trashed-file） */
     written: number;
@@ -127,6 +149,14 @@ export interface MigrateNotesDeps {
   /** Dexie metadata-only 索引（主键 noteKey） */
   index: EntityTable<NoteIndexRow, 'noteKey'>;
   files: FileService;
+  /** 旧版本快照（只读迁移源）：写成 `.history/` 后表本身保留 */
+  noteVersions?: EntityTable<NoteVersionRow, 'id'>;
+  /** 聊天会话：`targetNoteId` → `targetNoteKey`（旧字段保留） */
+  chatSessions?: EntityTable<ChatSession, 'id'>;
+  /** Notion 映射：`noteId` → `noteKey`，同 noteKey 多行合并去重 */
+  notionMappings?: EntityTable<NotionMappingRow, 'id'>;
+  /** 其他连接器映射：`noteId` → `noteKey`，同 noteKey + connectorId 合并去重 */
+  connectorSync?: EntityTable<ConnectorSyncRow, 'id'>;
   now?: () => number;
 }
 
@@ -180,34 +210,6 @@ function metaOfRow(
     updatedAt,
     rev: row.rev ?? 1,
     contentHash: '',
-  };
-}
-
-function indexRowOf(
-  meta: NoteFrontmatterMeta,
-  path: string[],
-  hasBlocks: boolean,
-  indexedAt: number,
-): NoteIndexRow {
-  return {
-    noteKey: meta.noteKey,
-    bvid: meta.bvid,
-    cid: meta.cid,
-    style: meta.style,
-    title: meta.title,
-    ...(meta.partTitle !== undefined ? { partTitle: meta.partTitle } : {}),
-    ...(meta.owner !== undefined ? { owner: meta.owner } : {}),
-    ...(meta.cover !== undefined ? { cover: meta.cover } : {}),
-    ...(meta.duration !== undefined ? { duration: meta.duration } : {}),
-    template: meta.template,
-    source: meta.source,
-    createdAt: meta.createdAt,
-    updatedAt: meta.updatedAt,
-    rev: meta.rev,
-    contentHash: meta.contentHash,
-    path,
-    hasBlocks,
-    indexedAt,
   };
 }
 
@@ -315,7 +317,7 @@ async function putIndex(
   path: string[],
   hasBlocks: boolean,
 ): Promise<void> {
-  await deps.index.put(indexRowOf(meta, path, hasBlocks, (deps.now ?? Date.now)()));
+  await deps.index.put(buildNoteIndexRow(meta, path, hasBlocks, (deps.now ?? Date.now)()));
 }
 
 async function createFromRow(
@@ -610,12 +612,15 @@ export async function migrateNotes(
 ): Promise<MigrationReport> {
   const rows = await deps.notes.toArray();
   const groups = new Map<string, NoteRow[]>();
+  /** 旧 noteId → noteKey：版本快照与旧同步引用都按它解析 */
+  const noteKeys = new Map<number, string>();
   for (const row of rows) {
     const noteKey = makeNoteKey({
       bvid: row.bvid,
       cid: row.cid,
       style: rowStyle(row),
     });
+    if (row.id != null) noteKeys.set(row.id, noteKey);
     const group = groups.get(noteKey);
     if (group) group.push(row);
     else groups.set(noteKey, [row]);
@@ -659,11 +664,15 @@ export async function migrateNotes(
   const count = (predicate: (result: MigrationItemResult) => boolean): number =>
     results.filter(predicate).length;
 
+  // 笔记文件先落地，再把版本 / 聊天目标 / 同步映射迁到 noteKey
+  const references = await migrateNoteReferences(deps, noteKeys);
+
   return {
     total,
     results,
     conflicts,
     failures,
+    references,
     counts: {
       written: count(
         (result) =>

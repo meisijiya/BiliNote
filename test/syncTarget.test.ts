@@ -9,6 +9,7 @@ vi.mock('wxt/browser', async () => (await import('./mockBrowser')).createBrowser
 import {
   db,
   getConnectorSync,
+  saveNotionConfig,
   saveNotionMapping,
   type NotionMappingRow,
 } from '../lib/storage';
@@ -263,7 +264,7 @@ describe('syncNoteToTarget 路由（文件是正文来源）', () => {
     expect(await db.connectorSync.count()).toBe(0);
   });
 
-  it('notion：内容未变跳过；force 仍推送', async () => {
+  it('notion：内容未变且同 scope 跳过；force 仍推送', async () => {
     const note = await seedNoteFile();
     await saveConnectorProfile({
       kind: 'notion',
@@ -271,8 +272,10 @@ describe('syncNoteToTarget 路由（文件是正文来源）', () => {
       status: 'stable',
       config: { binding: 'notionConfig' },
     });
+    await saveNotionConfig({ token: 'tok', rootPageId: 'root-1' });
     await saveNotionMapping({
       noteKey: NOTE_KEY,
+      rootPageId: 'root-1',
       coursePageId: 'cp',
       lastSyncedAt: 10,
       notionLastEditedTime: 't',
@@ -299,6 +302,42 @@ describe('syncNoteToTarget 路由（文件是正文来源）', () => {
     });
     expect(notionSync).toHaveBeenCalledWith(NOTE_KEY, true);
     expect(forced.skipped).toBeUndefined();
+  });
+
+  it('notion：换了根页面（scope 不一致）→ 不跳过，重建页面树', async () => {
+    const note = await seedNoteFile();
+    await saveConnectorProfile({
+      kind: 'notion',
+      name: 'Notion',
+      status: 'stable',
+      config: { binding: 'notionConfig' },
+    });
+    await saveNotionConfig({ token: 'tok', rootPageId: 'root-new' });
+    await saveNotionMapping({
+      noteKey: NOTE_KEY,
+      rootPageId: 'root-old',
+      coursePageId: 'old-course',
+      lastSyncedAt: 10,
+      notionLastEditedTime: 't',
+      syncStatus: 'synced',
+      ...(note.contentHash ? { contentHash: note.contentHash } : {}),
+    });
+    const notionSync = vi.fn(
+      async (ref: number | string, force?: boolean): Promise<NotionMappingRow> => ({
+        noteKey: String(ref),
+        rootPageId: 'root-new',
+        coursePageId: 'new-course',
+        lastSyncedAt: force ? 30 : 20,
+        notionLastEditedTime: 't2',
+        syncStatus: 'synced',
+      }),
+    );
+
+    const row = await syncNoteToTarget(NOTE_KEY, { deps: syncDeps({ notionSync }) });
+
+    expect(notionSync).toHaveBeenCalledWith(NOTE_KEY, undefined);
+    expect(row.skipped).toBeUndefined();
+    expect(row.syncStatus).toBe('synced');
   });
 });
 

@@ -23,7 +23,7 @@ function memStorage() {
     getVideo: async (bvid) => videos.get(bvid),
     getMapping: async (noteKey) => mappings.get(noteKey),
     saveMapping: async (row) => {
-      mappings.set(row.noteKey, { ...row });
+      if (row.noteKey) mappings.set(row.noteKey, { ...row });
     },
     findCoursePageId: async (bvid, scope) => {
       for (const [noteKey, n] of notes) {

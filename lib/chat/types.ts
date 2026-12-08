@@ -33,8 +33,13 @@ export interface ChatSession {
   id: string;
   bvid: string;
   cid: number;
-  /** 当前 cid 的目标课程笔记（首个问答写入时确定，身份是 noteKey） */
+  /**
+   * 当前 cid 的目标课程笔记（首个问答写入时确定，身份是 noteKey）。
+   * 升级前的旧会话只有 targetNoteId，由一次性迁移补写，之后只读。
+   */
   targetNoteKey?: string;
+  /** 旧引用：Dexie 笔记行号；仅迁移源保留，不再写入 */
+  targetNoteId?: number;
   /** Session 级自动记录开关（叠加全局 prefs.chatAutoRecord） */
   autoRecord: boolean;
   createdAt: number;
