@@ -1,4 +1,10 @@
 export * from './types';
 export * from './noteKey';
 export * from './dexieNoteStore';
-export { noteStore } from './defaultStore';
+export * from './frontmatter';
+export * from './safeSegment';
+export * from './contentHash';
+export * from './blocksSidecar';
+export * from './fileNoteStore';
+export { noteStore, resolveNoteAccess, getActiveNoteStore } from './activeStore';
+export type { NoteAccess, NoteStoreMode } from './activeStore';

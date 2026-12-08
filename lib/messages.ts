@@ -13,7 +13,7 @@ import type {
 import type { ConnectorProfile } from './connectors/types';
 import type { SttProvider } from './transcribe/stt';
 import type { ReasoningEffort } from './llm/client';
-import type { FileServiceRequest } from './notes/fileProtocol';
+import type { FileServiceErrorPayload, FileServiceRequest } from './notes/fileProtocol';
 
 export interface PageInfo {
   cid: number;
@@ -74,7 +74,9 @@ export type BgRequest =
 /** Background → Side Panel 广播（无 sendResponse） */
 export type BgBroadcast = { type: 'noteChanged'; noteId: number };
 
-export type BgResponse<T> = { ok: true; data: T } | { ok: false; error: string };
+export type BgResponse<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: string; fileError?: FileServiceErrorPayload };
 
 /** Side Panel → Background 分析端口消息 */
 export type AnalyzePortMsg =

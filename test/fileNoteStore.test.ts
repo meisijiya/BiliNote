@@ -1,0 +1,295 @@
+// 文件化 NoteStore：create/save/get/list/remove 走文件服务，Dexie noteIndex 只存元数据
+import 'fake-indexeddb/auto';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createFileService } from '../lib/notes/fileService';
+import { createFileNoteStore, NoteFileConflictError } from '../lib/notes/fileNoteStore';
+import { parseNoteFile, readNoteMeta } from '../lib/notes/frontmatter';
+import { db } from '../lib/storage/db';
+import { fakeDirectoryHandle, type FakeDirectoryHandle } from './fakeDirectoryHandle';
+
+let clock = 1_000;
+let dir: FakeDirectoryHandle;
+
+const store = createFileNoteStore({
+  files: createFileService({ getDirectory: async () => dir }),
+  index: db.noteIndex,
+  now: () => clock,
+});
+
+beforeEach(async () => {
+  clock = 1_000;
+  dir = fakeDirectoryHandle();
+  await db.noteIndex.clear();
+});
+
+function input(overrides: Partial<Parameters<typeof store.create>[0]> = {}) {
+  return {
+    bvid: 'BV1a',
+    cid: 100,
+    title: '课程 · P1 入门',
+    videoTitle: '我的课程',
+    partTitle: 'P1 入门',
+    contentMd: '# 正文',
+    ...overrides,
+  };
+}
+
+function noteFileAt(path: string[]) {
+  let directory: FakeDirectoryHandle = dir;
+  for (const segment of path.slice(0, -1)) {
+    directory = directory.children.get(segment)!;
+  }
+  return directory.files.get(path[path.length - 1]!)!;
+}
+
+describe('文件化笔记创建', () => {
+  it('写入 frontmatter + 正文与 blocks sidecar，索引只存元数据', async () => {
+    const blocks = [{ type: 'callout' as const, body: '结论' }];
+    const note = await store.create(input({ blocks }));
+
+    const [videoDir, fileName] = note.filePath!;
+    expect(videoDir).toBe('我的课程 [BV1a]');
+    expect(fileName).toBe('P1 入门 [standard].md');
+
+    const text = noteFileAt(note.filePath!).content;
+    const meta = readNoteMeta(parseNoteFile(text)!)!;
+    expect(meta).toMatchObject({
+      noteKey: 'BV1a-100-standard',
+      bvid: 'BV1a',
+      cid: 100,
+      style: 'standard',
+      title: '课程 · P1 入门',
+      partTitle: 'P1 入门',
+      rev: 1,
+    });
+    expect(text).toContain('# 正文');
+
+    const blocksFile = noteFileAt(['我的课程 [BV1a]', 'P1 入门 [standard].blocks.json']);
+    expect(JSON.parse(blocksFile.content)).toMatchObject({
+      version: 1,
+      blocks: [{ type: 'callout', body: '结论' }],
+    });
+
+    const row = await db.noteIndex.get('BV1a-100-standard');
+    expect(row).toBeDefined();
+    expect(row).not.toHaveProperty('contentMd');
+    expect(row).not.toHaveProperty('blocks');
+    expect(row!.contentHash).toBe(meta.contentHash);
+    expect(row!.path).toEqual(note.filePath);
+  });
+
+  it('同一 noteKey 已存在时创建失败，不覆盖文件', async () => {
+    await store.create(input());
+    await expect(store.create(input({ contentMd: '# 覆盖' }))).rejects.toThrow(
+      /已存在/,
+    );
+    expect(noteFileAt(['我的课程 [BV1a]', 'P1 入门 [standard].md']).content).toContain(
+      '# 正文',
+    );
+  });
+});
+
+describe('文件化笔记读取与保存', () => {
+  it('保存后重新读取内容一致，rev/contentHash/索引同步更新', async () => {
+    const note = await store.create(input());
+    clock = 2_000;
+    const saved = await store.save(
+      note.noteKey,
+      { contentMd: '# 第二版' },
+      { expectedRev: 1, expectedContentHash: note.contentHash! },
+    );
+    expect(saved.rev).toBe(2);
+    expect(saved.updatedAt).toBe(2_000);
+    expect(saved.contentHash).not.toBe(note.contentHash);
+
+    const reread = await store.get(note.noteKey);
+    expect(reread?.contentMd).toBe('# 第二版');
+    expect(reread?.rev).toBe(2);
+
+    const row = await db.noteIndex.get(note.noteKey);
+    expect(row).toMatchObject({
+      rev: 2,
+      contentHash: saved.contentHash,
+      updatedAt: 2_000,
+      path: note.filePath,
+    });
+
+    const onDisk = readNoteMeta(parseNoteFile(noteFileAt(note.filePath!).content)!)!;
+    expect(onDisk).toMatchObject({ rev: 2, contentHash: saved.contentHash });
+  });
+
+  it('blocks 保存写 sidecar，清空 blocks 删除 sidecar', async () => {
+    const note = await store.create(input({ blocks: [{ type: 'callout', body: '结论' }] }));
+    const sidecar = () =>
+      noteFileAt(['我的课程 [BV1a]', 'P1 入门 [standard].blocks.json']);
+
+    clock = 2_000;
+    await store.save(note.noteKey, { blocks: [{ type: 'quiz', body: '问题' }] }, {
+      expectedRev: 1,
+      expectedContentHash: note.contentHash!,
+    });
+    expect(JSON.parse(sidecar().content).blocks).toEqual([{ type: 'quiz', body: '问题' }]);
+    expect((await store.get(note.noteKey))?.blocks).toEqual([{ type: 'quiz', body: '问题' }]);
+
+    clock = 3_000;
+    const current = await store.get(note.noteKey);
+    await store.save(note.noteKey, { blocks: [] }, {
+      expectedRev: current!.rev,
+      expectedContentHash: current!.contentHash!,
+    });
+    expect(dir.children.get('我的课程 [BV1a]')!.files.has('P1 入门 [standard].blocks.json')).toBe(
+      false,
+    );
+    expect((await store.get(note.noteKey))?.blocks).toBeUndefined();
+  });
+
+  it('列表按 updatedAt 倒序、按 bvid 过滤，并读取文件正文', async () => {
+    await store.create(input());
+    clock = 2_000;
+    await store.create(input({ bvid: 'BV2b', cid: 1, videoTitle: '另一个', partTitle: '唯一' }));
+    clock = 3_000;
+    await store.save('BV1a-100-standard', { title: '改过标题' }, { expectedRev: 1 });
+
+    const all = await store.list();
+    expect(all.map((n) => n.noteKey)).toEqual(['BV1a-100-standard', 'BV2b-1-standard']);
+    expect(all[0]!.contentMd).toBe('# 正文');
+    expect(all[0]!.title).toBe('改过标题');
+    expect((await store.list({ bvid: 'BV2b' })).map((n) => n.noteKey)).toEqual([
+      'BV2b-1-standard',
+    ]);
+  });
+});
+
+describe('CAS 冲突与写失败', () => {
+  it('rev 不匹配时抛冲突并携带最新文件，不写文件、不动索引', async () => {
+    const note = await store.create(input());
+    clock = 2_000;
+    await store.save(note.noteKey, { contentMd: '# 别人先写了' }, { expectedRev: 1 });
+    const beforeDisk = noteFileAt(note.filePath!).content;
+    const beforeRow = await db.noteIndex.get(note.noteKey);
+
+    const err = await store
+      .save(note.noteKey, { contentMd: '# 我的旧版' }, { expectedRev: 1 })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(NoteFileConflictError);
+    const conflict = err as NoteFileConflictError;
+    expect(conflict.latest?.contentMd).toBe('# 别人先写了');
+    expect(conflict.latest?.rev).toBe(2);
+    expect(conflict.latestText).toContain('# 别人先写了');
+
+    expect(noteFileAt(note.filePath!).content).toBe(beforeDisk);
+    expect(await db.noteIndex.get(note.noteKey)).toEqual(beforeRow);
+  });
+
+  it('外部编辑器改了正文（rev 未变）时，contentHash 校验发现冲突', async () => {
+    const note = await store.create(input());
+    const file = noteFileAt(note.filePath!);
+    file.content = file.content.replace('# 正文', '# 外部追加');
+
+    const err = await store
+      .save(note.noteKey, { contentMd: '# 我的版本' }, {
+        expectedRev: 1,
+        expectedContentHash: note.contentHash!,
+      })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(NoteFileConflictError);
+    expect((err as NoteFileConflictError).latestText).toContain('# 外部追加');
+    expect(file.content).toContain('# 外部追加');
+  });
+
+  it('force 覆盖冲突内容并推进 rev', async () => {
+    const note = await store.create(input());
+    const file = noteFileAt(note.filePath!);
+    file.content = file.content.replace('# 正文', '# 外部版本');
+
+    clock = 2_000;
+    const saved = await store.save(
+      note.noteKey,
+      { contentMd: '# 强制覆盖' },
+      { expectedRev: 1, force: true },
+    );
+    expect(saved.rev).toBe(2);
+    expect(file.content).toContain('# 强制覆盖');
+  });
+
+  it('写入失败抛错，索引保持旧 rev/hash', async () => {
+    const note = await store.create(input());
+    const row = await db.noteIndex.get(note.noteKey);
+    noteFileAt(note.filePath!).closeError = new Error('磁盘已满');
+
+    clock = 2_000;
+    await expect(
+      store.save(note.noteKey, { contentMd: '# 写不进去' }, { expectedRev: 1 }),
+    ).rejects.toThrow(/磁盘已满|写入笔记文件失败/);
+
+    expect(await db.noteIndex.get(note.noteKey)).toEqual(row);
+    expect(noteFileAt(note.filePath!).content).toContain('# 正文');
+  });
+});
+
+describe('删除', () => {
+  it('删除主文件、sidecar 与索引行', async () => {
+    const note = await store.create(input({ blocks: [{ type: 'callout', body: '结论' }] }));
+    await store.remove(note.noteKey);
+
+    expect(await store.get(note.noteKey)).toBeUndefined();
+    expect(await db.noteIndex.get(note.noteKey)).toBeUndefined();
+    const directory = dir.children.get('我的课程 [BV1a]')!;
+    expect(directory.files.size).toBe(0);
+  });
+});
+
+describe('外部编辑与索引降级', () => {
+  it('外部工具加的未知 frontmatter 键在保存后原样保留，且不触发冲突', async () => {
+    const note = await store.create(input());
+    const file = noteFileAt(note.filePath!);
+    file.content = file.content.replace(
+      '\n---\n',
+      '\nobsidian-id: "abc-123"\ncustom:\n  nested: true\n---\n',
+    );
+
+    clock = 2_000;
+    const saved = await store.save(note.noteKey, { title: '新标题' }, {
+      expectedRev: 1,
+      expectedContentHash: note.contentHash!,
+    });
+    expect(saved.rev).toBe(2);
+    expect(file.content).toContain('obsidian-id: "abc-123"');
+    expect(file.content).toContain('custom:\n  nested: true');
+    expect(file.content).toContain('title: 新标题');
+  });
+
+  it('文件被外部删除后列表仍返回索引元数据，正文为空', async () => {
+    const note = await store.create(input());
+    const directory = dir.children.get('我的课程 [BV1a]')!;
+    directory.files.delete('P1 入门 [standard].md');
+
+    const rows = await store.list({ bvid: 'BV1a' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      noteKey: note.noteKey,
+      title: note.title,
+      contentMd: '',
+    });
+    expect(await store.get(note.noteKey)).toBeUndefined();
+  });
+
+  it('索引行保存展示元数据（分P/UP/封面/时长）', async () => {
+    const created = await store.create(
+      input({
+        owner: '某UP主',
+        cover: 'https://example.com/c.jpg',
+        duration: 321,
+      }),
+    );
+    const row = await db.noteIndex.get(created.noteKey);
+    expect(row).toMatchObject({
+      partTitle: 'P1 入门',
+      owner: '某UP主',
+      cover: 'https://example.com/c.jpg',
+      duration: 321,
+      bvid: 'BV1a',
+      style: 'standard',
+    });
+  });
+});

@@ -115,6 +115,7 @@ import {
 } from '../lib/messages';
 import { FileServiceError } from '../lib/notes/fileService';
 import {
+  fileServiceErrorPayload,
   isOffscreenMessage,
   type FileServiceMessage,
 } from '../lib/notes/fileProtocol';
@@ -1188,8 +1189,18 @@ export default defineBackground(() => {
       try {
         switch (msg.type) {
           case 'fileRequest': {
-            const data = await sendFileRequest(msg.request);
-            sendResponse({ ok: true, data });
+            try {
+              const data = await sendFileRequest(msg.request);
+              sendResponse({ ok: true, data });
+            } catch (error) {
+              if (!(error instanceof FileServiceError)) throw error;
+              // 冲突/权限等文件错误保留 code 与磁盘最新正文，供面板展示
+              sendResponse({
+                ok: false,
+                error: error.message,
+                fileError: fileServiceErrorPayload(error),
+              });
+            }
             return;
           }
           case 'getVideoContext': {

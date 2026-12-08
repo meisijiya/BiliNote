@@ -47,6 +47,20 @@ export interface NoteMeta {
   rev: number;
   createdAt: number;
   updatedAt: number;
+
+  // ---- 文件化实现的展示元数据（Dexie 适配器可选提供） ----
+  /** 分P标题（frontmatter partTitle） */
+  partTitle?: string;
+  /** UP 主 */
+  owner?: string;
+  /** 封面 URL（只存 URL，不下载图片） */
+  cover?: string;
+  /** 视频时长（秒） */
+  duration?: number;
+  /** 正文 + 插件 frontmatter 键 + blocks 的摘要，保存 CAS 用 */
+  contentHash?: string;
+  /** 主笔记文件相对笔记目录的路径段 */
+  filePath?: string[];
 }
 
 /** 完整笔记：元数据 + 正文 + 可选可视化块 */
@@ -69,6 +83,13 @@ export interface CreateNoteInput {
   /** 缺省 manual */
   source?: NoteSource;
   blocks?: VisualBlock[];
+  /** 视频标题（文件目录名用；缺省 title） */
+  videoTitle?: string;
+  /** 分P标题（文件目录/文件名与 frontmatter partTitle 用；缺省 title） */
+  partTitle?: string;
+  owner?: string;
+  cover?: string;
+  duration?: number;
 }
 
 export interface NotePatch {
@@ -79,8 +100,12 @@ export interface NotePatch {
 }
 
 export interface NoteSaveOptions {
-  /** 提供时做 CAS：当前 rev 不等于期望值则抛 NoteConflictError */
+  /** 提供时做 CAS：当前 rev 不等于期望值则抛冲突错误 */
   expectedRev?: number;
+  /** 提供时做内容 CAS：文件 contentHash 不一致则抛冲突错误 */
+  expectedContentHash?: string;
+  /** 冲突时用当前版本覆盖（旧文件进历史由后续 ticket 负责） */
+  force?: boolean;
 }
 
 export interface NoteListQuery {
