@@ -13,6 +13,21 @@ import { noteStore as dexieNoteStore } from './defaultStore';
 import { createFileNoteStore } from './fileNoteStore';
 import { createPanelFileService } from './panelFileService';
 import {
+  applyExternalIndex,
+  assignDuplicateNewNoteKey,
+  detectExternalNoteStates,
+  externalIssueStates,
+  flattenScannedNotes,
+  keepDuplicateAsOfficial,
+  listNoteHistoryVersions,
+  removeMissingNoteIndex,
+  type AssignNewKeyResult,
+  type ExternalNoteState,
+  type KeepDuplicateResult,
+  type NoteHistoryVersion,
+} from './externalState';
+import { scanNotesDirectory } from './scan';
+import {
   cleanupTrashNotes,
   listTrashNotes,
   purgeTrashNote,
@@ -96,6 +111,76 @@ export function ensureTrashCleanup(): Promise<TrashCleanupOutcome> {
     cleanupInFlight = null;
   });
   return cleanupInFlight;
+}
+
+// ---- 外部文件变化（T15/#16）：扫描 → 检测 → 自动重新索引；用户动作只动索引/回收站 ----
+
+export interface ExternalNoteReport {
+  /** 仍需用户处理的问题（duplicate / missing / blocks-stale） */
+  issues: ExternalNoteState[];
+  /** 已按 frontmatter 自动写回索引的笔记数（renamed + unindexed） */
+  reindexed: number;
+}
+
+/**
+ * 打开笔记页/详情时的外部变化检测：扫描 `BiliNote/`（忽略 `.history/`、`.trash/`、
+ * `.blocks.json` 与无 frontmatter 文件），对照 `noteIndex`：
+ * - `renamed` / `unindexed` 立即按 frontmatter 写回索引（路径不是身份）；
+ * - `duplicate` / `missing` / `blocks-stale` 交给界面提示与用户动作，绝不自动删文件。
+ * 目录/权限错误原样抛出（失败关闭），索引保持不动。
+ */
+export async function detectExternalNotes(): Promise<ExternalNoteReport> {
+  const files = panelFileService();
+  const scan = await scanNotesDirectory({ files });
+  const states = detectExternalNoteStates({
+    notes: flattenScannedNotes(scan),
+    index: await db.noteIndex.toArray(),
+  });
+  const updates = await applyExternalIndex({ files, index: db.noteIndex }, states);
+  const reindexed = new Set(updates.map((update) => update.noteKey));
+
+  // 重命名/新文件已经写回索引，只剩 blocks 过期时换个状态继续提示
+  const issues = states.flatMap((state): ExternalNoteState[] => {
+    if (state.blocksStale && reindexed.has(state.noteKey) && state.status !== 'duplicate') {
+      return [{ ...state, status: 'blocks-stale' }];
+    }
+    return externalIssueStates([state]);
+  });
+
+  return { issues, reindexed: updates.length };
+}
+
+/** 重复 noteKey：保留选中文件为正式条目，其余副本整组移入回收站（历史不动） */
+export function keepExternalDuplicate(input: {
+  noteKey: string;
+  keepPath: readonly string[];
+  copyPaths: readonly (readonly string[])[];
+}): Promise<KeepDuplicateResult> {
+  return keepDuplicateAsOfficial(
+    { files: panelFileService(), index: db.noteIndex },
+    input,
+  );
+}
+
+/** 重复 noteKey：给副本分配新键保留为独立笔记（改写 frontmatter，不移动文件） */
+export function assignExternalNewKey(input: {
+  noteKey: string;
+  path: readonly string[];
+}): Promise<AssignNewKeyResult> {
+  return assignDuplicateNewNoteKey(
+    { files: panelFileService(), index: db.noteIndex },
+    input,
+  );
+}
+
+/** 文件缺失：只移除索引，`.history/` 与回收站文件保留 */
+export function removeExternalMissingIndex(noteKey: string): Promise<boolean> {
+  return removeMissingNoteIndex({ index: db.noteIndex }, noteKey);
+}
+
+/** 文件缺失：列出 `.history/<noteKey>/` 里的历史版本（只读展示） */
+export function externalNoteHistory(noteKey: string): Promise<NoteHistoryVersion[]> {
+  return listNoteHistoryVersions(panelFileService(), noteKey);
 }
 
 export async function getActiveNoteStore(): Promise<NoteStore> {

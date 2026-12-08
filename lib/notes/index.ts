@@ -22,5 +22,10 @@ export {
   restoreTrashEntry,
   purgeTrashEntry,
   ensureTrashCleanup,
+  detectExternalNotes,
+  keepExternalDuplicate,
+  assignExternalNewKey,
+  removeExternalMissingIndex,
+  externalNoteHistory,
 } from './activeStore';
-export type { NoteAccess, NoteStoreMode } from './activeStore';
+export type { NoteAccess, NoteStoreMode, ExternalNoteReport } from './activeStore';

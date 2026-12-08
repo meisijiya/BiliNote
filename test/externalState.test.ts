@@ -7,6 +7,7 @@ import {
   assignDuplicateNewNoteKey,
   detectExternalNoteStates,
   externalIssueStates,
+  flattenScannedNotes,
   keepDuplicateAsOfficial,
   listNoteHistoryVersions,
   removeMissingNoteIndex,
@@ -222,6 +223,30 @@ describe('detectExternalNoteStates：五种状态', () => {
     expect(state.status).toBe('ok');
     expect(state.pathChanged).toBe(false);
     expect(state.path).toEqual(MAIN);
+  });
+});
+
+describe('flattenScannedNotes：把扫描冲突里的副本展开', () => {
+  it('正式条目 + conflicts 里的副本按路径去重合并', () => {
+    const official = scanned(MAIN);
+    const copy = scanned(COPY);
+    const all = flattenScannedNotes({
+      notes: [official],
+      conflicts: [{ noteKey: KEY, notes: [official, copy] }],
+    });
+    expect(all.map((file) => file.path)).toEqual([MAIN, COPY]);
+  });
+
+  it('展开后检测能看到重复 noteKey', () => {
+    const states = detectExternalNoteStates({
+      notes: flattenScannedNotes({
+        notes: [scanned(MAIN)],
+        conflicts: [{ noteKey: KEY, notes: [scanned(MAIN), scanned(COPY)] }],
+      }),
+      index: [indexRowOf(MAIN)],
+    });
+    expect(stateOf(states)?.status).toBe('duplicate');
+    expect(stateOf(states)?.candidates).toHaveLength(2);
   });
 });
 

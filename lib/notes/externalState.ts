@@ -85,6 +85,27 @@ export interface ExternalNoteState {
   pathChanged: boolean;
 }
 
+/** `scanNotesDirectory` 的返回结构（结构子集，避免反向依赖扫描模块） */
+export interface ScannedNotesResultLike {
+  notes: readonly ScannedNoteFile[];
+  conflicts: readonly { noteKey: string; notes: readonly ScannedNoteFile[] }[];
+}
+
+/**
+ * 扫描结果里 `notes` 每份笔记只留一个正式条目，重复副本在 `conflicts` 里。
+ * 检测需要看到全部文件，这里按路径去重合并（不改变任何文件的顺序语义）。
+ */
+export function flattenScannedNotes(
+  scan: ScannedNotesResultLike,
+): ScannedNoteFile[] {
+  const byPath = new Map<string, ScannedNoteFile>();
+  for (const file of scan.notes) byPath.set(file.path.join('/'), file);
+  for (const conflict of scan.conflicts) {
+    for (const file of conflict.notes) byPath.set(file.path.join('/'), file);
+  }
+  return [...byPath.values()];
+}
+
 export interface ExternalDetectionInput {
   /** `scanNotesDirectory().notes` */
   notes: readonly ScannedNoteFile[];

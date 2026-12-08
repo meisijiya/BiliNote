@@ -6,6 +6,7 @@ import MarkdownPreview from '../../components/MarkdownPreview';
 import Tabs, { type TabItem } from '../../components/Tabs';
 import ChatView from './ChatView';
 import NoteMigrationPanel from '../../components/NoteMigrationPanel';
+import NoteExternalIssues from '../../components/NoteExternalIssues';
 import ProfileView from './ProfileView';
 import {
   Badge,
@@ -45,8 +46,12 @@ import {
   type SubtitleSource,
 } from '../../lib/storage';
 import {
+  assignExternalNewKey,
   buildNoteCards,
+  detectExternalNotes,
   ensureTrashCleanup,
+  externalNoteHistory,
+  keepExternalDuplicate,
   listTrashEntries,
   NoteConflictError,
   NoteFileConflictError,
@@ -55,9 +60,11 @@ import {
   noteStore,
   prepareManualSync,
   purgeTrashEntry,
+  removeExternalMissingIndex,
   resolveNoteAccess,
   restoreTrashEntry,
   searchNoteCards,
+  type ExternalNoteState,
   type NoteAccess,
   type NoteRecord,
   type NoteRef,
@@ -309,6 +316,8 @@ export default function App() {
   const [trashEntries, setTrashEntries] = useState<TrashEntry[] | null>(null);
   const [trashError, setTrashError] = useState('');
   const [trashBusy, setTrashBusy] = useState<string | null>(null);
+  /** 外部文件变化（重复 noteKey / 文件缺失 / blocks 可能过期）：打开笔记页时扫描 */
+  const [externalIssues, setExternalIssues] = useState<ExternalNoteState[]>([]);
 
   // ---- 当前视频的分析视图（按 视频+分P+风格 隔离） ----
   const currentKey = ctx && style ? viewKeyOf(ctx, style) : null;
@@ -747,6 +756,30 @@ export default function App() {
     if (ctx?.bvid) void loadNotes(ctx.bvid);
   }, [ctx?.bvid, loadNotes]);
 
+  /**
+   * 外部文件变化检测（打开笔记页时）：扫描笔记目录，按 frontmatter 的 noteKey
+   * 重新索引被外部重命名/新增的文件；重复键、缺失与 blocks 过期留给界面提示。
+   */
+  const refreshExternalState = useCallback(async (): Promise<void> => {
+    const access = await resolveNoteAccess().catch(() => null);
+    if (!access || access.mode !== 'file') {
+      setExternalIssues([]);
+      return;
+    }
+    try {
+      const report = await detectExternalNotes();
+      setExternalIssues(report.issues);
+      if (report.reindexed > 0) {
+        setNoteNotice(`已按 frontmatter 重新索引 ${report.reindexed} 篇外部变化笔记`);
+      }
+    } catch (error) {
+      setExternalIssues([]);
+      setNoteNotice(
+        `扫描笔记目录失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }, []);
+
   /** 回收站里当前视频/全量的列表依赖同一份数据源，删除/恢复后统一刷新 */
   const reloadNoteList = useCallback(async () => {
     if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
@@ -927,6 +960,15 @@ export default function App() {
     }
     if (activeTab === 'notes') void loadAllNotes();
   }, [ctx?.bvid, ctx?.cid, activeTab, loadAllNotes]);
+
+  // 打开笔记页：先检测外部文件变化（重命名/新文件写回索引），再刷新列表
+  useEffect(() => {
+    if (activeTab !== 'notes') return;
+    void (async () => {
+      await refreshExternalState();
+      await reloadNoteList();
+    })();
+  }, [activeTab, refreshExternalState, reloadNoteList]);
   const [chatState, setChatState] = useState<ChatStatePayload | null>(null);
   const [playbackTime, setPlaybackTime] = useState(0);
 
@@ -1446,6 +1488,65 @@ export default function App() {
     } finally {
       setTrashBusy(null);
     }
+  };
+
+  // ---- 外部文件变化动作（重复 noteKey / 文件缺失） ----
+
+  /** 重复 noteKey：保留选中文件为正式条目，其余副本整组移入回收站（历史不动） */
+  const keepDuplicateAsOfficialNote = async (
+    noteKey: string,
+    keepPath: string[],
+    copyPaths: string[][],
+  ) => {
+    try {
+      const result = await keepExternalDuplicate({ noteKey, keepPath, copyPaths });
+      showToast(
+        `已保留 ${keepPath.join('/')} 为正式条目${
+          result.trashed.length > 0 ? `，${result.trashed.length} 份副本移入回收站（30 天内可恢复）` : ''
+        }`,
+      );
+    } catch (e) {
+      setNoteNotice(`处理重复笔记失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    await refreshExternalState();
+    await reloadNoteList();
+  };
+
+  /** 重复 noteKey：给副本分配新键保留为独立笔记（只改 frontmatter，不移动文件） */
+  const assignDuplicateNewKey = async (noteKey: string, path: string[]) => {
+    try {
+      const result = await assignExternalNewKey({ noteKey, path });
+      showToast(`已分配新键 ${result.noteKey}，副本保留为独立笔记`);
+    } catch (e) {
+      setNoteNotice(`分配新键失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    await refreshExternalState();
+    await reloadNoteList();
+  };
+
+  /** 文件缺失：只移除索引；`.history/` 历史版本与回收站文件保留 */
+  const removeMissingIndex = async (noteKey: string) => {
+    try {
+      const removed = await removeExternalMissingIndex(noteKey);
+      showToast(removed ? '已移除索引（历史版本文件保留）' : '索引已不存在');
+    } catch (e) {
+      setNoteNotice(`移除索引失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (activeNoteKeyRef.current === noteKey) {
+      setActiveNoteKey(null);
+      noteRevRef.current = 1;
+      noteHashRef.current = undefined;
+      setDraft('');
+      setSavedDraft('');
+      setSyncInfo(null);
+      setNoteConflict(null);
+      setIndexStale(false);
+    }
+    await refreshExternalState();
+    await reloadNoteList();
   };
 
   const localBadge = persistBadge(noteAccess, saving, draft !== savedDraft);
@@ -2067,6 +2168,18 @@ export default function App() {
                 </p>
               )}
 
+              <div className="mt-2">
+                <NoteExternalIssues
+                  issues={externalIssues}
+                  activeNoteKey={activeNote.noteKey}
+                  onOpenNote={openDetailNote}
+                  onKeepDuplicate={keepDuplicateAsOfficialNote}
+                  onAssignNewKey={assignDuplicateNewKey}
+                  onRemoveMissing={removeMissingIndex}
+                  loadHistory={externalNoteHistory}
+                />
+              </div>
+
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
                 {canWriteNotes ? (
                   <Button variant="link" size="sm" onClick={() => setPreview((v) => !v)}>
@@ -2237,6 +2350,19 @@ export default function App() {
                     if (ctx?.bvid) void loadNotes(ctx.bvid);
                   }}
                 />
+              )}
+
+              {externalIssues.length > 0 && (
+                <div className="mb-2">
+                  <NoteExternalIssues
+                    issues={externalIssues}
+                    onOpenNote={openDetailNote}
+                    onKeepDuplicate={keepDuplicateAsOfficialNote}
+                    onAssignNewKey={assignDuplicateNewKey}
+                    onRemoveMissing={removeMissingIndex}
+                    loadHistory={externalNoteHistory}
+                  />
+                </div>
               )}
 
               <div className="space-y-2">
