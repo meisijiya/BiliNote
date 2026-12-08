@@ -25,7 +25,7 @@ import {
 import { buildNoteIndexRow } from '../lib/notes/noteIndexRow';
 import type { NoteIndexRow } from '../lib/storage/db';
 import { db } from '../lib/storage/db';
-import { fakeDirectoryHandle, type FakeDirectoryHandle } from './fakeDirectoryHandle';
+import { fakeDirectoryHandle } from './fakeDirectoryHandle';
 
 const KEY = 'BV1a-100-standard';
 const VIDEO_DIR = '我的课程 [BV1a]';
@@ -34,14 +34,13 @@ const COPY = [VIDEO_DIR, 'P1 入门（副本）[standard].md'];
 const OTHER = [VIDEO_DIR, 'P1 入门（另一份）[standard].md'];
 
 let clock = 1_000;
-let dir: FakeDirectoryHandle;
 let files: FileService;
 
 const deps = (): ExternalNoteDeps => ({ files, index: db.noteIndex, now: () => clock });
 
 beforeEach(async () => {
   clock = 1_000;
-  dir = fakeDirectoryHandle();
+  const dir = fakeDirectoryHandle();
   files = createFileService({ getDirectory: async () => dir });
   await db.noteIndex.clear();
 });
