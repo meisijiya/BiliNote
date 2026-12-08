@@ -130,6 +130,19 @@ export interface NoteIndexRow {
   indexedAt: number;
 }
 
+/**
+ * 待补写笔记队列（T9）：权限/目录不可用时聊天回答无法落盘，先记下引用；
+ * 只存 noteKey + 聊天轮次引用，补写时从聊天记录重建问答正文，绝不复制正文。
+ */
+export interface PendingNoteWriteRow {
+  id?: number;
+  noteKey: string;
+  /** 与 turnId 相同（turn.id 即笔记里的 chatEntryId）；唯一键保证重复入队幂等 */
+  chatEntryId: string;
+  turnId: string;
+  createdAt: number;
+}
+
 /** Notion 专用同步状态（含 conflict）；其他连接器无冲突检测（last-write-wins） */
 export type NotionSyncStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'conflict';
 
@@ -161,6 +174,7 @@ export const db = new Dexie('bilinote') as Dexie & {
   noteVersions: EntityTable<NoteVersionRow, 'id'>;
   bindingDir: EntityTable<BindingDirRow, 'id'>;
   noteIndex: EntityTable<NoteIndexRow, 'noteKey'>;
+  pendingNoteWrites: EntityTable<PendingNoteWriteRow, 'id'>;
   notionMappings: EntityTable<NotionMappingRow, 'id'>;
   chatSessions: EntityTable<ChatSession, 'id'>;
   chatTopics: EntityTable<ChatTopic, 'id'>;
@@ -231,6 +245,11 @@ db.version(8).stores({
 // v9：文件化笔记的 metadata-only 索引（纯加表，无数据迁移；notes 表仍是迁移源）
 db.version(9).stores({
   noteIndex: 'noteKey, bvid, updatedAt, [bvid+style]',
+});
+
+// v10：聊天回答的待补写队列（只存引用，不存正文；chatEntryId 唯一保证入队幂等）
+db.version(10).stores({
+  pendingNoteWrites: '++id, noteKey, &chatEntryId',
 });
 
 // ---------- 学习事件 ----------
