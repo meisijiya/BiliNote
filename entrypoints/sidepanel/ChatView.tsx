@@ -330,7 +330,7 @@ export default function ChatView(props: {
             <button
               type="button"
               className="hover:text-brand-500 dark:hover:text-brand-300 transition-colors cursor-pointer"
-              onClick={() => props.onOpenNotes(session?.targetNoteKey)}
+              onClick={() => props.onOpenNotes(turn.noteKey ?? session?.targetNoteKey)}
             >
               查看
             </button>

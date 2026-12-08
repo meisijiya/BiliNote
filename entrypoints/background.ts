@@ -120,6 +120,7 @@ import {
 import { sendFileRequest } from '../lib/notes/fileClient';
 import { getBackgroundNoteStore } from '../lib/notes/backgroundStore';
 import { makeNoteKey } from '../lib/notes/noteKey';
+import { createAutoSyncScheduler } from '../lib/notes/autoSync';
 import {
   countPendingNoteWrites,
   countPendingNoteWritesByNoteKey,
@@ -181,6 +182,28 @@ async function maybeAutoSync(noteKey: string): Promise<void> {
     if (!config?.token || !config.rootPageId) return;
   }
   await enqueueSync(noteKey);
+}
+
+/**
+ * 聊天追加后的自动同步：按 noteKey 防抖 15s（同一笔记连续追问只推一次）。
+ * 防抖计时器只在内存，SW 重启自然丢弃，不会重放历史变更。
+ * 排期与真正触发时都重新检查偏好：中途关闭 autoSyncNotion 即不再推送。
+ */
+export const autoSyncScheduler = createAutoSyncScheduler({
+  run: (noteKey) => maybeAutoSync(noteKey),
+  onError: (error, noteKey) => {
+    console.warn('[bilinote] 自动同步失败', noteKey, error);
+  },
+});
+
+function scheduleChatAutoSync(noteKey: string): void {
+  void getPrefs()
+    .then((prefs) => {
+      if (prefs.autoSyncNotion) autoSyncScheduler.schedule(noteKey);
+    })
+    .catch(() => {
+      // 偏好读取失败不应影响已经成功的笔记写入
+    });
 }
 
 /**
@@ -342,6 +365,14 @@ async function removeTurnFromNote(turnId: string, status: 'undone' | 'skipped'):
   await updateTurn(turnId, { noteWriteStatus: status });
 }
 
+/** 回答成功写入笔记后回写会话目标（ChatView「查看笔记」用） */
+async function rememberChatTarget(turnId: string, noteKey: string): Promise<void> {
+  const turn = await getTurn(turnId);
+  const topic = turn ? await getTopic(turn.topicId) : undefined;
+  const session = topic ? await getSession(topic.sessionId) : undefined;
+  if (session) await updateSession(session.id, { targetNoteKey: noteKey });
+}
+
 /** 旧轮次没记 noteKey 时，从所属会话推导（撤销/重新记录兼容） */
 async function noteKeyForTurn(turn: ChatTurn): Promise<string | undefined> {
   const topic = await getTopic(turn.topicId);
@@ -382,8 +413,11 @@ function flushPendingNoteWrites(): Promise<FlushPendingNoteWritesResult> {
       await updateTurn(row.turnId, {
         noteWriteStatus: 'written',
         noteEntryId: row.chatEntryId,
+        noteKey: row.noteKey,
       });
+      await rememberChatTarget(row.turnId, row.noteKey);
       broadcastNoteChanged({ noteKey: row.noteKey });
+      scheduleChatAutoSync(row.noteKey);
     },
     onDiscarded: (_row, message) => broadcastPendingDiscarded(1, message),
   }).finally(() => {
@@ -686,8 +720,14 @@ async function handleChatAsk(
           { ...turn, answerMd: finalAnswer },
           ctx,
         );
-        await updateTurn(turn.id, { noteWriteStatus: 'written', noteEntryId: turn.id });
+        await updateTurn(turn.id, {
+          noteWriteStatus: 'written',
+          noteEntryId: turn.id,
+          noteKey: writtenKey,
+        });
+        await updateSession(session.id, { targetNoteKey: writtenKey });
         broadcastNoteChanged({ noteKey: writtenKey });
+        scheduleChatAutoSync(writtenKey);
         emit({
           type: 'note-written',
           noteKey: writtenKey,
@@ -1450,8 +1490,14 @@ export default defineBackground(() => {
             }
             const { note, noteKey } = await appendTurnToNote(turn, ctx);
             await deletePendingNoteWrite(turn.id);
-            await updateTurn(turn.id, { noteWriteStatus: 'written', noteEntryId: turn.id });
+            await updateTurn(turn.id, {
+              noteWriteStatus: 'written',
+              noteEntryId: turn.id,
+              noteKey,
+            });
+            await updateSession(session.id, { targetNoteKey: noteKey });
             broadcastNoteChanged({ noteKey });
+            scheduleChatAutoSync(noteKey);
             sendResponse({
               ok: true,
               data: {

@@ -6,11 +6,7 @@
  */
 import { browser } from 'wxt/browser';
 import type { BgResponse } from '../messages';
-import {
-  FileConflictError,
-  FileServiceError,
-  type FileServiceErrorCode,
-} from './fileService';
+import { FileConflictError, FileServiceError } from './fileService';
 import {
   OFFSCREEN_DOCUMENT_PATH,
   OFFSCREEN_TARGET,
@@ -19,22 +15,12 @@ import {
   type FileServiceResponse,
 } from './fileProtocol';
 
-interface OffscreenApi {
-  hasDocument?(): Promise<boolean>;
-  createDocument(params: {
-    url: string;
-    reasons: string[];
-    justification: string;
-  }): Promise<void>;
-}
+type OffscreenApi = typeof browser.offscreen;
 
-interface ChromeLike {
-  offscreen?: OffscreenApi;
-}
-
+/** 取 wxt/browser 暴露的 offscreen API（不支持时返回 null，便于测试注入 null） */
 function getOffscreenApi(): OffscreenApi | null {
-  const chromeLike = (globalThis as { chrome?: ChromeLike }).chrome;
-  return chromeLike?.offscreen ?? null;
+  const api = (browser as { offscreen?: OffscreenApi }).offscreen;
+  return api && typeof api.createDocument === 'function' ? api : null;
 }
 
 async function offscreenExists(api: OffscreenApi): Promise<boolean> {
@@ -48,9 +34,13 @@ async function offscreenExists(api: OffscreenApi): Promise<boolean> {
 
 let creating: Promise<void> | null = null;
 
-/** 创建（或复用）offscreen 文件服务文档；并发调用共享同一个创建过程 */
-export async function ensureOffscreenDocument(): Promise<void> {
-  const api = getOffscreenApi();
+/**
+ * 创建（或复用）offscreen 文件服务文档；并发调用共享同一个创建过程。
+ * `api` 可注入（测试传 fake / null），缺省读 wxt/browser。
+ */
+export async function ensureOffscreenDocument(
+  api: OffscreenApi | null = getOffscreenApi(),
+): Promise<void> {
   if (!api || typeof api.createDocument !== 'function') {
     throw new FileServiceError(
       'offscreen-unavailable',

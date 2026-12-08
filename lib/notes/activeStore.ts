@@ -14,14 +14,12 @@ import { listLegacyPreviewNotes } from './legacyPreview';
 import { createPanelFileService } from './panelFileService';
 import {
   applyExternalIndex,
-  assignDuplicateNewNoteKey,
   detectExternalNoteStates,
   externalIssueStates,
   flattenScannedNotes,
   keepDuplicateAsOfficial,
   listNoteHistoryVersions,
   removeMissingNoteIndex,
-  type AssignNewKeyResult,
   type ExternalNoteState,
   type KeepDuplicateResult,
   type NoteHistoryVersion,
@@ -182,17 +180,6 @@ export function keepExternalDuplicate(input: {
   copyPaths: readonly (readonly string[])[];
 }): Promise<KeepDuplicateResult> {
   return keepDuplicateAsOfficial(
-    { files: panelFileService(), index: db.noteIndex },
-    input,
-  );
-}
-
-/** 重复 noteKey：给副本分配新键保留为独立笔记（改写 frontmatter，不移动文件） */
-export function assignExternalNewKey(input: {
-  noteKey: string;
-  path: readonly string[];
-}): Promise<AssignNewKeyResult> {
-  return assignDuplicateNewNoteKey(
     { files: panelFileService(), index: db.noteIndex },
     input,
   );

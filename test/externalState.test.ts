@@ -4,14 +4,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createFileService, type FileService } from '../lib/notes/fileService';
 import {
   applyExternalIndex,
-  assignDuplicateNewNoteKey,
   detectExternalNoteStates,
   externalIssueStates,
   flattenScannedNotes,
   keepDuplicateAsOfficial,
   listNoteHistoryVersions,
   removeMissingNoteIndex,
-  suggestDuplicateNoteKey,
   type ExternalNoteDeps,
   type ExternalNoteState,
   type ScannedNoteFile,
@@ -376,27 +374,6 @@ describe('重复 noteKey', () => {
     expect(result.trashed).toEqual([]);
     expect(result.skipped).toEqual([COPY]);
     expect((await db.noteIndex.get(KEY))?.path).toEqual(MAIN);
-  });
-
-  it('分配新键：改写 frontmatter noteKey，正文与路径不变，索引新增一行', async () => {
-    await writeNoteFile(MAIN);
-    await writeNoteFile(COPY, {}, '# 副本正文');
-    await db.noteIndex.put(indexRowOf(MAIN));
-
-    const first = await assignDuplicateNewNoteKey(deps(), { noteKey: KEY, path: COPY });
-    expect(first.noteKey).toBe(`${KEY}~2`);
-    expect(first.indexRow.path).toEqual(COPY);
-    expect(await exists(COPY)).toBe(true);
-
-    const copyText = await files.readText(COPY);
-    expect(readNoteMeta(parseNoteFile(copyText)!)?.noteKey).toBe(`${KEY}~2`);
-    expect(parseNoteFile(copyText)!.body).toBe('# 副本正文');
-    expect((await db.noteIndex.get(KEY))?.path).toEqual(MAIN);
-  });
-
-  it('suggestDuplicateNoteKey 从 2 起取最小未占用值', () => {
-    expect(suggestDuplicateNoteKey(KEY)).toBe(`${KEY}~2`);
-    expect(suggestDuplicateNoteKey(KEY, [`${KEY}~2`, `${KEY}~3`])).toBe(`${KEY}~4`);
   });
 });
 

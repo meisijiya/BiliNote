@@ -128,14 +128,3 @@ export interface NoteStore {
   /** 删除笔记及其版本/同步映射（文件化后改为整组移入回收站） */
   remove(ref: NoteRef): Promise<void>;
 }
-
-/** CAS 冲突：携带冲突时刻的最新记录，调用方据此重放或提示 */
-export class NoteConflictError extends Error {
-  constructor(
-    readonly latest: NoteRecord,
-    message = '笔记已被其他写入修改（版本冲突）',
-  ) {
-    super(message);
-    this.name = 'NoteConflictError';
-  }
-}

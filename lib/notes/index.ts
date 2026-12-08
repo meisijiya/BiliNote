@@ -25,7 +25,6 @@ export {
   rescanNotesDirectory,
   detectExternalNotes,
   keepExternalDuplicate,
-  assignExternalNewKey,
   removeExternalMissingIndex,
   externalNoteHistory,
 } from './activeStore';

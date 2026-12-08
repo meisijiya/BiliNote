@@ -104,7 +104,10 @@ export async function addTurn(
 export async function updateTurn(
   id: string,
   patch: Partial<
-    Pick<ChatTurn, 'answerMd' | 'status' | 'noteWriteStatus' | 'noteEntryId' | 'error'>
+    Pick<
+      ChatTurn,
+      'answerMd' | 'status' | 'noteWriteStatus' | 'noteEntryId' | 'noteKey' | 'error'
+    >
   >,
 ): Promise<void> {
   await db.chatTurns.update(id, patch);

@@ -9,17 +9,10 @@ import { isNoteStyle } from '../summarize/style';
 import {
   FileConflictError,
   FileServiceError,
-  type FileEntry,
   type FilePath,
   type FileService,
   type FileServiceErrorCode,
-  type SaveNoteFileResult,
-  type TrashCleanupResult,
-  type TrashFsEntry,
-  type TrashNoteResult,
-  type TrashRestoreResult,
 } from './fileService';
-import type { ChangeBindingReport } from './bindingCopy';
 import type { NoteSource, NoteTemplate } from './types';
 import { type NoteFrontmatterMeta } from './frontmatter';
 
@@ -376,14 +369,3 @@ export async function handleFileServiceMessage(
     return { ok: false, error: fileServiceErrorPayload(error) };
   }
 }
-
-/** 供 offscreen 文档直接复用的响应数据联合 */
-export type FileServiceData =
-  | string
-  | FileEntry[]
-  | TrashFsEntry[]
-  | TrashNoteResult
-  | TrashRestoreResult
-  | TrashCleanupResult
-  | ChangeBindingReport
-  | null;

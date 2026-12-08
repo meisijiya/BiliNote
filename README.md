@@ -281,15 +281,21 @@ Dexie 数据库名为 `bilinote`：
 | `videos` | `bvid` | 视频元信息、分 P、首次与最近访问时间 |
 | `subtitles` | `bvid + cid` | 归一化字幕 Cue、语言、人工 / Bilibili AI / STT 来源、缓存时间 |
 | `summaries` | `bvid + cid + modelId + style` | 结构化课程分析（按笔记风格分键）、输入 token 粗估 |
-| `notes` | 自增 ID | Markdown、模板、来源、`dirty`、`rev` 与时间戳 |
-| `noteVersions` | 自增 ID | 每份笔记最近 10 个内容版本 |
-| `chatSessions` | `bvid + cid` | 课程会话与目标笔记 |
+| `noteIndex` | `noteKey` | 文件化笔记的 metadata-only 索引：frontmatter 元数据、`contentHash`、相对路径与 `rev`；正文在笔记目录 |
+| `notes` | 自增 ID | 旧 Dexie 笔记行；只作为一次性迁移源读取，迁移后不再写入 |
+| `noteVersions` | 自增 ID | 旧内容版本快照；只作为迁移源写成 `.history/`，之后不再写入 |
+| `bindingDir` | `id`（固定 `default`） | 绑定的笔记根目录句柄与目录名 |
+| `pendingNoteWrites` | 自增 ID / 唯一 `chatEntryId` | 目录不可用时暂存的 `noteKey` + 聊天轮次引用（不复制正文） |
+| `chatSessions` | `bvid + cid` | 课程会话、`targetNoteKey` 与目标笔记（旧 `targetNoteId` 仅迁移源） |
 | `chatTopics` | Topic ID | 话题标题和固定播放锚点 |
-| `chatTurns` | Turn ID / `clientRequestId` | 问题、回答、生成状态和写笔记状态 |
-| `notionMappings` | Note ID | Notion 页面树、scope、冲突基线和同步状态 |
-| `connectorSync` | Note ID + Connector ID | 非 Notion 外部文档 ID 和同步状态 |
+| `chatTurns` | Turn ID / `clientRequestId` | 问题、回答、生成状态、写笔记状态与 `noteKey` |
+| `notionMappings` | `noteKey` | Notion 页面树、scope、冲突基线和同步状态（旧 `noteId` 仅迁移源） |
+| `connectorSync` | `noteKey + Connector ID` | 非 Notion 外部文档 ID 和同步状态（旧 `noteId` 仅迁移源） |
 | `analysisChunks` | `bvid + cid + signature + index` | 分析分段检查点，Service Worker 被杀后续跑不重烧 token |
 | `studyEvents` | 自增 ID / 唯一 `key` | 只增不删的学习事件（分析 / 笔记 / 问答），统计与热力图的来源 |
+
+笔记正文与版本历史的唯一运行时来源是笔记目录里的 Markdown 文件（`BiliNote/` 与
+`.history/<noteKey>/<timestamp>-<rev>.md`）；IndexedDB 只保存元数据、引用与同步状态。
 
 ### chrome.storage：配置
 

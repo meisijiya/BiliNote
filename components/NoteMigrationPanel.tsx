@@ -72,6 +72,11 @@ export default function NoteMigrationPanel({
             notes: db.notes,
             index: db.noteIndex,
             files: createPanelFileService(),
+            // 旧引用的只读迁移源：版本快照、聊天目标与同步映射
+            noteVersions: db.noteVersions,
+            chatSessions: db.chatSessions,
+            notionMappings: db.notionMappings,
+            connectorSync: db.connectorSync,
           },
           {
             decisions: nextDecisions,
@@ -157,11 +162,22 @@ export default function NoteMigrationPanel({
       )}
 
       {report && (
-        <p className="text-[11px] text-ink-2 dark:text-ink-2-dark tnum">
-          写入 {report.counts.written} 篇 · 跳过 {report.counts.skipped} 篇 · 保留文件{' '}
-          {report.counts.keptFile} 篇 · 重复行归档 {report.counts.trashed} 条 · 冲突{' '}
-          {report.counts.conflicts} 条 · 失败 {report.counts.failed} 条
-        </p>
+        <>
+          <p className="text-[11px] text-ink-2 dark:text-ink-2-dark tnum">
+            写入 {report.counts.written} 篇 · 跳过 {report.counts.skipped} 篇 · 保留文件{' '}
+            {report.counts.keptFile} 篇 · 重复行归档 {report.counts.trashed} 条 · 冲突{' '}
+            {report.counts.conflicts} 条 · 失败 {report.counts.failed} 条
+          </p>
+          <p className="text-[11px] text-ink-2 dark:text-ink-2-dark tnum">
+            历史快照 {report.references.versions.counts.migrated} 条 ·
+            聊天目标 {report.references.chatTargets.counts.migrated} 条 ·
+            同步映射 {report.references.mappings.counts.migrated} 条
+            {report.references.versions.counts.failed +
+              report.references.chatTargets.counts.failed +
+              report.references.mappings.counts.failed >
+              0 && '（有失败项，可重试）'}
+          </p>
+        </>
       )}
 
       {report && report.conflicts.length > 0 && (

@@ -67,11 +67,14 @@ export function parseTrashEntryName(
 /** 带用户可读信息的文件服务错误；code 供调用方分支处理 */
 export class FileServiceError extends Error {
   readonly code: FileServiceErrorCode;
+  /** 可直接展示给用户的文案（与 message 同步；UI 不解析内部细节） */
+  readonly userMessage: string;
 
   constructor(code: FileServiceErrorCode, message: string) {
     super(message);
     this.name = 'FileServiceError';
     this.code = code;
+    this.userMessage = message;
   }
 }
 
@@ -374,7 +377,7 @@ async function readTextAt(
 }
 
 /** 读取笔记文件；不存在时返回 undefined（用于创建/CAS 判断） */
-async function readOptionalTextAt(
+export async function readOptionalTextAt(
   root: NotesDirectoryHandle,
   segments: readonly string[],
 ): Promise<string | undefined> {
@@ -387,7 +390,8 @@ async function readOptionalTextAt(
   }
 }
 
-async function writeTextAt(
+/** 写入文本并自动创建父目录；close 失败视为未提交（旧文件完整） */
+export async function writeTextAt(
   root: NotesDirectoryHandle,
   segments: readonly string[],
   content: string,

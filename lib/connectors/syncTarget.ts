@@ -15,6 +15,7 @@
 import {
   db,
   getConnectorSync,
+  getNotionConfig,
   getNotionMapping,
   saveConnectorSync,
   type ConnectorSyncRow,
@@ -60,9 +61,14 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function notionRow(m: NotionMappingRow, connectorId: string, skipped?: boolean): TargetSyncRow {
+function notionRow(
+  m: NotionMappingRow,
+  connectorId: string,
+  noteKey: string,
+  skipped?: boolean,
+): TargetSyncRow {
   return {
-    noteKey: m.noteKey,
+    noteKey,
     connectorId,
     lastSyncedAt: m.lastSyncedAt,
     notionLastEditedTime: m.notionLastEditedTime,
@@ -72,9 +78,14 @@ function notionRow(m: NotionMappingRow, connectorId: string, skipped?: boolean):
   };
 }
 
-function connectorRow(row: ConnectorSyncRow, connectorId: string, skipped?: boolean): TargetSyncRow {
+function connectorRow(
+  row: ConnectorSyncRow,
+  connectorId: string,
+  noteKey: string,
+  skipped?: boolean,
+): TargetSyncRow {
   return {
-    noteKey: row.noteKey,
+    noteKey,
     connectorId,
     lastSyncedAt: row.lastSyncedAt,
     notionLastEditedTime: '',
@@ -82,6 +93,19 @@ function connectorRow(row: ConnectorSyncRow, connectorId: string, skipped?: bool
     error: row.error,
     ...(skipped ? { skipped: true } : {}),
   };
+}
+
+/**
+ * 映射是否属于当前 Notion scope（C4）：根页面必须一致；botId 仅在两侧都已知时校验。
+ * 换根页面后旧映射不能作为「已同步」被跳过，必须在当前根下重建页面树。
+ */
+function sameNotionScope(
+  row: NotionMappingRow,
+  scope: { rootPageId: string; botId?: string },
+): boolean {
+  if (row.rootPageId !== scope.rootPageId) return false;
+  if (scope.botId && row.botId && row.botId !== scope.botId) return false;
+  return true;
 }
 
 /** 上次成功同步的内容摘要与当前文件一致 → 无需推送 */
@@ -122,15 +146,24 @@ export async function syncNoteToTarget(
   // ---- Notion：既有路径（保留 lastEditedTime 远端冲突检测） ----
   if (profile.kind === 'notion') {
     const existing = await getNotionMapping(noteKey);
-    if (existing && !opts?.force && unchanged(existing, note.contentHash)) {
-      return notionRow(existing, profile.id, true);
+    const config = await getNotionConfig();
+    // 换根 / 换 bot 后旧映射出了 scope：不能按 contentHash 跳过，交由同步路径重建
+    const inScope =
+      !!config?.rootPageId &&
+      !!existing &&
+      sameNotionScope(existing, {
+        rootPageId: config.rootPageId,
+        ...(config.botId ? { botId: config.botId } : {}),
+      });
+    if (existing && inScope && !opts?.force && unchanged(existing, note.contentHash)) {
+      return notionRow(existing, profile.id, noteKey, true);
     }
     const sync =
       opts?.deps?.notionSync ??
       ((key: string, force?: boolean) =>
         syncNoteWithStoredConfig(key, force, { noteStore: store }));
     const row = await sync(noteKey, opts?.force);
-    return notionRow(row, profile.id);
+    return notionRow(row, profile.id, noteKey);
   }
 
   // ---- 其他连接器：upsert + connectorSync 表 ----
@@ -147,7 +180,7 @@ export async function syncNoteToTarget(
 
   const existing = await getConnectorSync(noteKey, profile.id);
   if (existing && !opts?.force && unchanged(existing, note.contentHash)) {
-    return connectorRow(existing, profile.id, true);
+    return connectorRow(existing, profile.id, noteKey, true);
   }
 
   const base: ConnectorSyncRow = existing ?? {
@@ -177,7 +210,7 @@ export async function syncNoteToTarget(
       ...(note.contentHash ? { contentHash: note.contentHash } : {}),
     };
     await saveConnectorSync(done);
-    return connectorRow(done, profile.id);
+    return connectorRow(done, profile.id, noteKey);
   } catch (e) {
     const failed: ConnectorSyncRow = {
       ...base,
@@ -186,7 +219,7 @@ export async function syncNoteToTarget(
       error: errorText(e),
     };
     await saveConnectorSync(failed);
-    return connectorRow(failed, profile.id);
+    return connectorRow(failed, profile.id, noteKey);
   }
 }
 
@@ -196,8 +229,8 @@ export async function getTargetSyncRow(noteKey: string): Promise<TargetSyncRow |
   if (!profile) return null;
   if (profile.kind === 'notion') {
     const m = await getNotionMapping(noteKey);
-    return m ? notionRow(m, profile.id) : null;
+    return m ? notionRow(m, profile.id, noteKey) : null;
   }
   const row = await getConnectorSync(noteKey, profile.id);
-  return row ? connectorRow(row, profile.id) : null;
+  return row ? connectorRow(row, profile.id, noteKey) : null;
 }

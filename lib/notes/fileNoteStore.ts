@@ -34,6 +34,9 @@ import {
 
 /** 文件 CAS 冲突：携带磁盘上的最新笔记（可能缺失，例如文件被外部删除） */
 export class NoteFileConflictError extends Error {
+  readonly kind = 'conflict' as const;
+  readonly userMessage: string;
+
   constructor(
     readonly latest: NoteRecord | undefined,
     readonly latestText: string | undefined,
@@ -41,6 +44,20 @@ export class NoteFileConflictError extends Error {
   ) {
     super(message);
     this.name = 'NoteFileConflictError';
+    this.userMessage = message;
+  }
+}
+
+/** 笔记创建/保存前的身份校验错误：UI 只依赖 kind + userMessage 展示 */
+export class NoteStoreError extends Error {
+  readonly kind: 'already-exists' | 'not-found';
+  readonly userMessage: string;
+
+  constructor(kind: 'already-exists' | 'not-found', message: string) {
+    super(message);
+    this.name = 'NoteStoreError';
+    this.kind = kind;
+    this.userMessage = message;
   }
 }
 
@@ -233,7 +250,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
       const style = input.style ?? DEFAULT_NOTE_STYLE;
       const noteKey = makeNoteKey({ bvid: input.bvid, cid: input.cid, style });
       if (await index.get(noteKey)) {
-        throw new Error(`笔记已存在：${noteKey}`);
+        throw new NoteStoreError('already-exists', `笔记已存在：${noteKey}`);
       }
       const paths = buildNoteFilePaths({
         videoTitle: input.videoTitle ?? input.title,
@@ -296,10 +313,15 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
       options: NoteSaveOptions = {},
     ): Promise<NoteRecord> {
       const row = await index.get(ref);
-      if (!row) throw new Error(`笔记不存在：${ref}`);
+      if (!row) throw new NoteStoreError('not-found', `笔记不存在：${ref}`);
 
       const style = patch.style ?? row.style;
-      const nextKey = makeNoteKey({ bvid: row.bvid, cid: row.cid, style });
+      // 身份以索引里已有的 noteKey 为准：重复副本（`~N`）保存时不能被并回正式键。
+      // 只有显式改风格时才有权重键。
+      const nextKey =
+        patch.style !== undefined && patch.style !== row.style
+          ? makeNoteKey({ bvid: row.bvid, cid: row.cid, style })
+          : row.noteKey;
       const timestamp = now();
       const metaPatch: Partial<NoteFrontmatterMeta> = {
         noteKey: nextKey,

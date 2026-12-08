@@ -1,0 +1,846 @@
+/**
+ * 笔记 Tab：卡片列表 / 全页详情编辑器 / 回收站。
+ *
+ * 只负责呈现与笔记页内的纯 UI 状态（搜索、回收站面板、封面加载失败）；
+ * 笔记读写、草稿落盘、目录重绑与同步由 App 接线并通过 props 注入。
+ */
+import { useEffect, useMemo, useState } from 'react';
+import MarkdownPreview from '../../components/MarkdownPreview';
+import NoteExternalIssues from '../../components/NoteExternalIssues';
+import NoteMigrationPanel from '../../components/NoteMigrationPanel';
+import VisualBlocks from '../../components/VisualBlocks';
+import {
+  Badge,
+  Button,
+  Card,
+  Input,
+  SectionTitle,
+  type BadgeTone,
+} from '../../components/ui';
+import {
+  ClapperboardIcon,
+  CloudUploadIcon,
+  NotebookPenIcon,
+  SearchIcon,
+  SettingsIcon,
+  Trash2Icon,
+  TriangleAlertIcon,
+  XIcon,
+} from '../../components/icons';
+import {
+  buildNoteCards,
+  externalNoteHistory,
+  keepExternalDuplicate,
+  listTrashEntries,
+  noteForPart,
+  noteForStyle,
+  purgeTrashEntry,
+  removeExternalMissingIndex,
+  restoreTrashEntry,
+  searchNoteCards,
+  type ExternalNoteState,
+  type NoteAccess,
+  type NoteRecord,
+  type TrashEntry,
+} from '../../lib/notes';
+import type { PendingNoteWriteCounts } from '../../lib/notes/pendingWrites';
+import { noteStyleLabel, stripBlocksFromContent } from '../../lib/summarize';
+import type { TargetSyncRow } from '../../lib/connectors';
+import type { VideoContextInfo } from '../../lib/messages';
+
+export interface NotesViewProps {
+  ctx: VideoContextInfo | null;
+  /** 当前视频的笔记（有视频上下文时使用） */
+  notes: NoteRecord[];
+  /** 全量笔记；null = 尚未加载（无视频上下文时使用） */
+  allNotes: NoteRecord[] | null;
+  noteAccess: NoteAccess | null;
+  activeNoteKey: string | null;
+  pendingWriteCounts: PendingNoteWriteCounts;
+  externalIssues: readonly ExternalNoteState[];
+  draft: string;
+  savedDraft: string;
+  preview: boolean;
+  saving: boolean;
+  indexStale: boolean;
+  noteConflict: { latest?: NoteRecord } | null;
+  noteNotice: string;
+  syncInfo: TargetSyncRow | null;
+  syncBusy: boolean;
+  rebindBusy: boolean;
+  rebindProgress: { done: number; total: number } | null;
+  rebindMessage: { kind: 'ok' | 'err'; text: string } | null;
+  onDraftChange: (value: string) => void;
+  onTogglePreview: () => void;
+  onCloseNote: () => void;
+  onOpenNote: (noteKey?: string) => void;
+  onReload: (notice?: string) => void;
+  onOverwrite: () => void;
+  onSync: (force: boolean) => void;
+  onDelete: (note: NoteRecord) => void;
+  onRebind: () => void;
+  onOpenExternalNote: (noteKey: string) => void;
+  onNotesChanged: () => Promise<void>;
+  onRefreshExternalNotes: () => Promise<void>;
+  /** 笔记区提示（外部文件动作失败等；与详情顶部提示共用） */
+  onNotice: (message: string) => void;
+  /** 移除缺失文件的索引后，若正是当前打开的笔记则清空详情 */
+  onMissingFileIndexRemoved: (noteKey: string) => void;
+  showToast: (text: string, tone?: 'success' | 'error') => void;
+  onSeek: (seconds: number) => void;
+}
+
+/** 一组笔记的待写入总数（聊天因权限缺失尚未落盘的问答） */
+function pendingCountOfNotes(
+  notes: { noteKey: string }[],
+  counts: PendingNoteWriteCounts,
+): number {
+  return notes.reduce((sum, note) => sum + (counts[note.noteKey] ?? 0), 0);
+}
+
+/** 落盘徽章（本地文件是否为主角），与「已同步」互相独立 */
+function persistBadge(
+  access: NoteAccess | null,
+  saving: boolean,
+  hasUnsavedDraft: boolean,
+): { text: string; tone: BadgeTone } {
+  if (access?.mode === 'dexie-preview') return { text: '仅预览（未落盘）', tone: 'neutral' };
+  if (access && !access.canWrite) return { text: '未落盘', tone: 'warning' };
+  if (saving) return { text: '落盘中…', tone: 'brand' };
+  if (hasUnsavedDraft) return { text: '未落盘', tone: 'warning' };
+  return { text: '已落盘', tone: 'success' };
+}
+
+/** 外部同步徽章文案与色调（dirty 只表示尚未推送到知识库） */
+function syncBadge(
+  mapping: TargetSyncRow | null,
+  note: NoteRecord | undefined,
+): { text: string; tone: BadgeTone } {
+  const status = mapping?.syncStatus ?? (note?.dirty ? 'pending' : 'synced');
+  switch (status) {
+    case 'syncing':
+      return { text: '同步中…', tone: 'brand' };
+    case 'synced':
+      return { text: '已同步', tone: 'success' };
+    case 'conflict':
+      return { text: '冲突', tone: 'warning' };
+    case 'error':
+      return { text: '同步失败', tone: 'danger' };
+    default:
+      return { text: '未同步', tone: 'neutral' };
+  }
+}
+
+function chipClass(active: boolean): string {
+  return `rounded-full px-2 py-0.5 text-xs transition-colors cursor-pointer ${
+    active
+      ? 'bg-brand-soft dark:bg-brand-soft-dark text-brand-500 dark:text-brand-300'
+      : 'bg-surface-2 dark:bg-surface-2-dark text-ink-2 dark:text-ink-2-dark hover:text-ink dark:hover:text-ink-dark'
+  }`;
+}
+
+/**
+ * 笔记卡片封面：只消费封面 URL；没有 URL、空白 URL 或图片加载失败时显示占位图。
+ * 不下载、不缓存封面（spec #1「封面只存 URL」）。
+ */
+function NoteCover({ url }: { url?: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [url]);
+  if (!url || failed) {
+    return (
+      <span className="flex h-[48px] w-[76px] shrink-0 items-center justify-center rounded-lg gradient-brand">
+        <ClapperboardIcon size={18} className="text-white" />
+      </span>
+    );
+  }
+  return (
+    <img
+      src={url}
+      alt=""
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="h-[48px] w-[76px] shrink-0 rounded-lg object-cover"
+    />
+  );
+}
+
+/**
+ * 笔记页内联的目录恢复入口：未绑定 / 目录不可用时直接重新选择目录，
+ * 选完扫描已有笔记文件并重建索引；失败原因原样展示。
+ */
+function NotesRebindPrompt({
+  mode,
+  busy,
+  progress,
+  message,
+  onRebind,
+}: {
+  mode: NoteAccess['mode'];
+  busy: boolean;
+  progress: { done: number; total: number } | null;
+  message: { kind: 'ok' | 'err'; text: string } | null;
+  onRebind(): void;
+}) {
+  const needsRebind = mode !== 'file';
+  if (!needsRebind && !message) return null;
+  return (
+    <div className="mb-2 rounded-[10px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+      {needsRebind && (
+        <>
+          <p className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300">
+            <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+            <span>
+              {mode === 'dexie-preview'
+                ? '尚未绑定笔记目录：当前是 Dexie 存量预览（只读）。选择目录后会扫描已有笔记文件并恢复列表。'
+                : '笔记目录当前不可用：只显示索引元数据。重新选择目录并扫描后即可继续阅读与编辑。'}
+            </span>
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button variant="primary" size="sm" disabled={busy} onClick={onRebind}>
+              <SettingsIcon size={12} />
+              {busy ? '扫描中…' : mode === 'dexie-preview' ? '选择笔记目录' : '重新选择目录'}
+            </Button>
+            {progress && (
+              <span className="text-[11px] text-ink-2 dark:text-ink-2-dark tnum">
+                扫描笔记文件 {progress.done}/{progress.total}
+              </span>
+            )}
+          </div>
+        </>
+      )}
+      {message && (
+        <p
+          className={`${needsRebind ? 'mt-1.5 ' : ''}text-[11px] ${
+            message.kind === 'ok'
+              ? 'text-emerald-600 dark:text-emerald-400'
+              : 'text-red-600 dark:text-red-400'
+          }`}
+        >
+          {message.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function errorText(error: unknown): string {
+  if (error && typeof error === 'object' && 'userMessage' in error) {
+    const message = (error as { userMessage?: unknown }).userMessage;
+    if (typeof message === 'string' && message) return message;
+  }
+  return error instanceof Error && error.message ? error.message : String(error);
+}
+
+export default function NotesView(props: NotesViewProps) {
+  const {
+    ctx,
+    notes,
+    allNotes,
+    noteAccess,
+    activeNoteKey,
+    pendingWriteCounts,
+    externalIssues,
+    draft,
+    savedDraft,
+    preview,
+    saving,
+    indexStale,
+    noteConflict,
+    noteNotice,
+    syncInfo,
+    syncBusy,
+    rebindBusy,
+    rebindProgress,
+    rebindMessage,
+  } = props;
+
+  const [noteQuery, setNoteQuery] = useState('');
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashEntries, setTrashEntries] = useState<TrashEntry[] | null>(null);
+  const [trashError, setTrashError] = useState('');
+  const [trashBusy, setTrashBusy] = useState<string | null>(null);
+
+  const noteSource = ctx ? notes : allNotes;
+  const activeNote = noteSource?.find((n) => n.noteKey === activeNoteKey);
+  const activeExternalIssue = activeNote
+    ? externalIssues.find((issue) => issue.noteKey === activeNote.noteKey)
+    : undefined;
+  const noteCards = useMemo(() => buildNoteCards(noteSource ?? []), [noteSource]);
+  const visibleCards = useMemo(() => searchNoteCards(noteCards, noteQuery), [noteCards, noteQuery]);
+  const activeCard = activeNote
+    ? noteCards.find((card) => card.bvid === activeNote.bvid)
+    : undefined;
+  const noteTotal = noteCards.reduce((sum, card) => sum + card.noteCount, 0);
+  const externalByBvid = useMemo(() => {
+    const map = new Map<string, { duplicate: number; missing: number }>();
+    for (const issue of externalIssues) {
+      const bvid = issue.file?.meta.bvid ?? issue.indexRow?.bvid;
+      if (!bvid) continue;
+      const entry = map.get(bvid) ?? { duplicate: 0, missing: 0 };
+      if (issue.status === 'duplicate') entry.duplicate += 1;
+      else if (issue.status === 'missing') entry.missing += 1;
+      map.set(bvid, entry);
+    }
+    return map;
+  }, [externalIssues]);
+
+  const canReadNotes = noteAccess?.canReadContent ?? true;
+  const canWriteNotes = noteAccess?.canWrite ?? true;
+  const localBadge = persistBadge(noteAccess, saving, draft !== savedDraft);
+  const remoteBadge = syncBadge(syncInfo, activeNote);
+
+  const openTrash = async () => {
+    setTrashOpen(true);
+    setTrashEntries(null);
+    setTrashError('');
+    try {
+      setTrashEntries(await listTrashEntries());
+    } catch (e) {
+      setTrashEntries([]);
+      setTrashError(`无法读取回收站：${errorText(e)}。请到设置页重新授权笔记目录。`);
+    }
+  };
+
+  const closeTrash = () => {
+    setTrashOpen(false);
+    setTrashEntries(null);
+    setTrashError('');
+  };
+
+  const restoreTrashItem = async (entry: TrashEntry) => {
+    setTrashBusy(entry.entryName);
+    setTrashError('');
+    try {
+      await restoreTrashEntry(entry.entryName);
+      props.showToast(`已恢复笔记${entry.title ? `「${entry.title}」` : ''}`);
+      closeTrash();
+      await props.onNotesChanged();
+    } catch (e) {
+      setTrashError(`恢复失败：${errorText(e)}`);
+    } finally {
+      setTrashBusy(null);
+    }
+  };
+
+  const purgeTrashItem = async (entry: TrashEntry) => {
+    if (
+      !confirm(
+        `永久删除回收站中的笔记${entry.title ? `「${entry.title}」` : ''}？此操作不可恢复。`,
+      )
+    ) {
+      return;
+    }
+    setTrashBusy(entry.entryName);
+    setTrashError('');
+    try {
+      await purgeTrashEntry(entry.entryName);
+      setTrashEntries((prev) => prev?.filter((item) => item.entryName !== entry.entryName) ?? prev);
+      props.showToast('已永久删除回收站条目');
+    } catch (e) {
+      setTrashError(`永久删除失败：${errorText(e)}`);
+    } finally {
+      setTrashBusy(null);
+    }
+  };
+
+  const keepDuplicateAsOfficialNote = async (
+    noteKey: string,
+    keepPath: string[],
+    copyPaths: string[][],
+  ) => {
+    try {
+      const result = await keepExternalDuplicate({ noteKey, keepPath, copyPaths });
+      props.showToast(
+        `已保留 ${keepPath.join('/')} 为正式条目${
+          result.trashed.length > 0
+            ? `，${result.trashed.length} 份副本移入回收站（30 天内可恢复）`
+            : ''
+        }`,
+      );
+    } catch (e) {
+      props.onNotice(`处理重复笔记失败：${errorText(e)}`);
+      return;
+    }
+    await props.onRefreshExternalNotes();
+    await props.onNotesChanged();
+  };
+
+  const removeMissingIndex = async (noteKey: string) => {
+    try {
+      const removed = await removeExternalMissingIndex(noteKey);
+      props.showToast(removed ? '已移除索引（历史版本文件保留）' : '索引已不存在');
+    } catch (e) {
+      props.onNotice(`移除索引失败：${errorText(e)}`);
+      return;
+    }
+    props.onMissingFileIndexRemoved(noteKey);
+    await props.onRefreshExternalNotes();
+    await props.onNotesChanged();
+  };
+
+  return (
+    <>
+      {trashOpen ? (
+        <Card>
+          <div className="flex items-center gap-1">
+            <Button variant="link" size="sm" onClick={closeTrash} className="shrink-0 px-0">
+              ← 返回
+            </Button>
+            <p className="min-w-0 flex-1 text-[13px] font-medium">回收站</p>
+            <span className="shrink-0 text-[11px] text-ink-3 dark:text-ink-3-dark">保留 30 天</span>
+          </div>
+
+          <p className="mt-1.5 text-[11px] text-ink-3 dark:text-ink-3-dark">
+            删除的笔记会整组（正文、可视化块与历史版本）保留 30 天，之后自动永久删除。
+          </p>
+
+          {trashError && (
+            <p className="mt-2 flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+              <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+              <span>{trashError}</span>
+            </p>
+          )}
+
+          {noteAccess && noteAccess.mode !== 'file' && !trashError && (
+            <p className="mt-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
+              {noteAccess.mode === 'dexie-preview'
+                ? '尚未绑定笔记目录：回收站只存在于笔记目录中，绑定后可查看。'
+                : '笔记目录当前不可用：无法查看或恢复回收站内容。请到设置页重新授权。'}
+            </p>
+          )}
+
+          {trashEntries === null ? (
+            <p className="mt-3 text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
+          ) : trashEntries.length === 0 ? (
+            <p className="mt-3 text-xs text-ink-2 dark:text-ink-2-dark">回收站为空。</p>
+          ) : (
+            <div className="mt-3 space-y-2">
+              {trashEntries.map((entry) => (
+                <div
+                  key={entry.entryName}
+                  className="flex items-start gap-2 rounded-[12px] border border-line dark:border-line-dark bg-card dark:bg-card-dark p-2.5"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium">
+                      {entry.title || '（无标题笔记）'}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11px] text-ink-3 dark:text-ink-3-dark">
+                      {entry.noteKey} · 删除于 {new Date(entry.deletedAt).toLocaleString('zh-CN')}
+                    </span>
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={trashBusy === entry.entryName}
+                    onClick={() => void restoreTrashItem(entry)}
+                    title="恢复笔记到原路径并重建索引"
+                  >
+                    恢复
+                  </Button>
+                  <Button
+                    variant="dangerGhost"
+                    size="sm"
+                    disabled={trashBusy === entry.entryName}
+                    onClick={() => void purgeTrashItem(entry)}
+                    title="永久删除，不可恢复"
+                  >
+                    永久删除
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      ) : activeNote ? (
+        <Card>
+          <div className="flex items-center gap-1">
+            <Button variant="link" size="sm" onClick={props.onCloseNote} className="shrink-0 px-0">
+              ← 返回
+            </Button>
+            <p
+              className="min-w-0 flex-1 truncate text-[13px] font-medium"
+              title={activeNote.title}
+            >
+              {activeNote.title}
+            </p>
+            <Badge tone={localBadge.tone}>{localBadge.text}</Badge>
+            <Badge tone={remoteBadge.tone}>{remoteBadge.text}</Badge>
+            {activeExternalIssue && (
+              <Badge tone="warning">
+                {activeExternalIssue.status === 'duplicate'
+                  ? '重复文件'
+                  : activeExternalIssue.status === 'missing'
+                    ? '文件缺失'
+                    : '可视化块可能过期'}
+              </Badge>
+            )}
+          </div>
+
+          {noteNotice && (
+            <p className="mt-2 flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+              <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+              <span>{noteNotice}</span>
+            </p>
+          )}
+
+          {noteConflict && (
+            <div className="mt-2 space-y-2 rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+              <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+                <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+                <span>
+                  笔记文件已被外部修改，当前草稿尚未保存。重新加载会以文件为准、
+                  丢弃未保存的修改；覆盖会把外部版本存入 .history/。
+                </span>
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={saving}
+                  onClick={() => props.onReload()}
+                >
+                  重新加载文件
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={saving || !canWriteNotes}
+                  onClick={props.onOverwrite}
+                >
+                  {saving ? '覆盖中…' : '用我的版本覆盖'}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {indexStale && !noteConflict && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 rounded-[10px] bg-surface-2 dark:bg-surface-2-dark px-3 py-2 text-xs text-ink-2 dark:text-ink-2-dark">
+              <span className="flex-1">文件已被外部修改，索引仍是旧版本。可重新加载以同步。</span>
+              <Button
+                variant="link"
+                size="sm"
+                onClick={() => props.onReload('已重新加载并同步索引')}
+              >
+                重新加载
+              </Button>
+            </div>
+          )}
+
+          {noteAccess && (
+            <div className="mt-2">
+              <NotesRebindPrompt
+                mode={noteAccess.mode}
+                busy={rebindBusy}
+                progress={rebindProgress}
+                message={rebindMessage}
+                onRebind={props.onRebind}
+              />
+            </div>
+          )}
+
+          <div className="mt-2">
+            <NoteExternalIssues
+              issues={externalIssues}
+              activeNoteKey={activeNote.noteKey}
+              onOpenNote={props.onOpenExternalNote}
+              onKeepDuplicate={keepDuplicateAsOfficialNote}
+              onRemoveMissing={removeMissingIndex}
+              loadHistory={externalNoteHistory}
+            />
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+            {canWriteNotes ? (
+              <Button variant="link" size="sm" onClick={props.onTogglePreview}>
+                {preview ? '编辑' : '预览'}
+              </Button>
+            ) : (
+              <Badge tone="neutral">只读</Badge>
+            )}
+            {canWriteNotes && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={syncBusy}
+                onClick={() => props.onSync(false)}
+              >
+                <CloudUploadIcon size={12} />
+                {syncBusy ? '同步中…' : '同步到知识库'}
+              </Button>
+            )}
+            {canWriteNotes && syncInfo?.syncStatus === 'conflict' && (
+              <Button
+                variant="dangerGhost"
+                size="sm"
+                disabled={syncBusy}
+                onClick={() => props.onSync(true)}
+                title="用本地内容覆盖远端页面"
+              >
+                强制覆盖
+              </Button>
+            )}
+            {canWriteNotes && (
+              <Button
+                variant="link"
+                size="sm"
+                className="ml-auto text-ink-3 dark:text-ink-3-dark hover:text-red-500"
+                onClick={() => props.onDelete(activeNote)}
+                title="删除笔记"
+              >
+                <Trash2Icon size={12} /> 删除
+              </Button>
+            )}
+          </div>
+
+          {syncInfo?.error && (
+            <p className="mt-1 text-xs text-red-600 dark:text-red-400">{syncInfo.error}</p>
+          )}
+
+          {activeCard && activeCard.parts.length > 1 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {activeCard.parts.map((part, index) => (
+                <button
+                  key={part.cid}
+                  type="button"
+                  onClick={() => props.onOpenNote(noteForPart(activeCard, part.cid)?.noteKey)}
+                  className={chipClass(activeNote.cid === part.cid)}
+                >
+                  <span className="block max-w-[9.5rem] truncate">
+                    P{index + 1}
+                    {part.partTitle ? ` ${part.partTitle}` : ''}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {activeCard && activeCard.styles.length > 1 && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {activeCard.styles.map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() =>
+                    props.onOpenNote(noteForStyle(activeCard, st, activeNote.cid)?.noteKey)
+                  }
+                  className={chipClass(activeNote.style === st)}
+                >
+                  {noteStyleLabel(st)}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {!canReadNotes ? (
+            <p className="mt-3 rounded-[10px] border border-line dark:border-line-dark p-3 text-xs text-ink-2 dark:text-ink-2-dark">
+              目录不可用，正文暂不可读取。请在设置页重新授权后重试。
+            </p>
+          ) : preview ? (
+            <div className="mt-3 rounded-[10px] border border-line dark:border-line-dark p-3">
+              <MarkdownPreview
+                markdown={
+                  activeNote.blocks?.length
+                    ? stripBlocksFromContent(draft, activeNote.blocks)
+                    : draft
+                }
+                onSeek={props.onSeek}
+              />
+            </div>
+          ) : (
+            <textarea
+              value={draft}
+              onChange={(e) => props.onDraftChange(e.target.value)}
+              rows={20}
+              spellCheck={false}
+              readOnly={!canWriteNotes}
+              className="mt-3 min-h-[360px] w-full resize-y rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-3 py-2 font-mono text-xs leading-relaxed text-ink dark:text-ink-dark placeholder:text-ink-3 dark:placeholder:text-ink-3-dark outline-none transition-colors duration-150 focus:border-brand-500 focus:ring-2 focus:ring-brand-ring dark:focus:ring-brand-ring-dark"
+              placeholder={canWriteNotes ? '用 Markdown 记录你的笔记…' : '只读：允许写入后才能编辑'}
+            />
+          )}
+
+          {preview && canReadNotes && activeNote.blocks && activeNote.blocks.length > 0 && (
+            <VisualBlocks blocks={activeNote.blocks} onSeek={props.onSeek} />
+          )}
+
+          <p className="mt-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
+            {!canWriteNotes
+              ? noteAccess?.mode === 'index-only'
+                ? '只读（目录不可用）'
+                : '只读（未绑定可写笔记目录）'
+              : saving
+                ? '保存中…'
+                : draft !== savedDraft
+                  ? '编辑中…（停止输入 1 秒后自动保存）'
+                  : '已自动保存'}
+          </p>
+          {(pendingWriteCounts[activeNote.noteKey] ?? 0) > 0 && (
+            <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+              有 {pendingWriteCounts[activeNote.noteKey]} 条聊天问答未落盘，恢复目录权限后会自动补写
+            </p>
+          )}
+        </Card>
+      ) : (
+        <Card>
+          <SectionTitle
+            icon={<NotebookPenIcon />}
+            title={ctx ? '笔记' : '全部笔记'}
+            aside={undefined}
+          />
+
+          {!ctx && (
+            <p className="mb-2 text-xs text-ink-2 dark:text-ink-2-dark">
+              当前不在 B站视频页：点击卡片阅读笔记，时间戳会在新标签打开对应视频。
+            </p>
+          )}
+
+          {noteNotice && (
+            <p className="mb-2 flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+              <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+              <span>{noteNotice}</span>
+            </p>
+          )}
+
+          {noteAccess && (
+            <NotesRebindPrompt
+              mode={noteAccess.mode}
+              busy={rebindBusy}
+              progress={rebindProgress}
+              message={rebindMessage}
+              onRebind={props.onRebind}
+            />
+          )}
+
+          {noteAccess?.mode === 'file' && (
+            <NoteMigrationPanel
+              variant="banner"
+              onMigrated={() => {
+                void props.onNotesChanged();
+              }}
+            />
+          )}
+
+          {externalIssues.length > 0 && (
+            <div className="mb-2">
+              <NoteExternalIssues
+                issues={externalIssues}
+                onOpenNote={props.onOpenExternalNote}
+                onKeepDuplicate={keepDuplicateAsOfficialNote}
+                onRemoveMissing={removeMissingIndex}
+                loadHistory={externalNoteHistory}
+              />
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <div className="relative">
+              <SearchIcon
+                size={14}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3 dark:text-ink-3-dark"
+              />
+              <Input
+                value={noteQuery}
+                onChange={(e) => setNoteQuery(e.target.value)}
+                placeholder="搜索笔记标题"
+                aria-label="搜索笔记标题"
+                className="pl-8 pr-8"
+              />
+              {noteQuery && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => setNoteQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-3 transition-colors hover:text-ink dark:text-ink-3-dark dark:hover:text-ink-dark cursor-pointer"
+                >
+                  <XIcon size={14} />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void openTrash()}
+                title="查看回收站（删除的笔记保留 30 天）"
+              >
+                <Trash2Icon size={12} /> 回收站
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={rebindBusy || !noteAccess || noteAccess.mode === 'file'}
+                title={
+                  noteAccess?.mode === 'file'
+                    ? '更换绑定目录请到设置页操作'
+                    : '重新选择笔记目录并扫描已有笔记文件'
+                }
+                onClick={props.onRebind}
+              >
+                <SettingsIcon size={12} /> {rebindBusy ? '扫描中…' : '重新绑定'}
+              </Button>
+              <span className="ml-auto shrink-0 text-[11px] text-ink-3 dark:text-ink-3-dark tnum">
+                {visibleCards.length} 个视频 / {noteTotal} 篇
+              </span>
+            </div>
+          </div>
+
+          {noteSource === null ? (
+            <p className="mt-3 text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
+          ) : noteTotal === 0 ? (
+            <p className="mt-3 text-xs text-ink-2 dark:text-ink-2-dark">
+              {ctx
+                ? '当前视频还没有笔记。完成分析后点击「存为笔记」即可生成。'
+                : '还没有笔记。'}
+            </p>
+          ) : visibleCards.length === 0 ? (
+            <p className="mt-3 text-xs text-ink-2 dark:text-ink-2-dark">
+              没有匹配「{noteQuery.trim()}」的笔记。
+            </p>
+          ) : (
+            <div className="mt-3 space-y-2">
+              {visibleCards.map((card) => (
+                <button
+                  key={card.bvid}
+                  type="button"
+                  onClick={() => props.onOpenNote(card.notes[0]?.noteKey)}
+                  className="flex w-full items-start gap-3 rounded-[12px] border border-line dark:border-line-dark bg-card dark:bg-card-dark p-2.5 text-left transition-colors hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
+                >
+                  <NoteCover url={card.coverUrl} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium">{card.title}</span>
+                    <span className="mt-0.5 block truncate text-xs text-ink-3 dark:text-ink-3-dark">
+                      {card.owner || '未知UP'} ·{' '}
+                      {card.styles.map((st) => noteStyleLabel(st)).join(' / ')} · {card.noteCount}{' '}
+                      篇笔记
+                    </span>
+                    {((externalByBvid.get(card.bvid)?.duplicate ?? 0) > 0 ||
+                      (externalByBvid.get(card.bvid)?.missing ?? 0) > 0) && (
+                      <span className="mt-1 flex flex-wrap gap-1">
+                        {(externalByBvid.get(card.bvid)?.duplicate ?? 0) > 0 && (
+                          <Badge tone="warning">
+                            重复 noteKey ×{externalByBvid.get(card.bvid)?.duplicate}
+                          </Badge>
+                        )}
+                        {(externalByBvid.get(card.bvid)?.missing ?? 0) > 0 && (
+                          <Badge tone="warning">
+                            文件缺失 ×{externalByBvid.get(card.bvid)?.missing}
+                          </Badge>
+                        )}
+                      </span>
+                    )}
+                    <span className="mt-0.5 block text-[11px] text-ink-3 dark:text-ink-3-dark tnum">
+                      最近更新 {new Date(card.updatedAt).toLocaleString('zh-CN')}
+                      {pendingCountOfNotes(card.notes, pendingWriteCounts) > 0
+                        ? ` · 待写入 ${pendingCountOfNotes(card.notes, pendingWriteCounts)} 条`
+                        : ''}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+    </>
+  );
+}

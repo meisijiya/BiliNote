@@ -39,6 +39,17 @@ function noteIndexRow(overrides: Partial<NoteIndexRow> = {}): NoteIndexRow {
   };
 }
 
+describe('升级兼容：旧引用表只读保留', () => {
+  it('noteVersions 表与 noteId 索引不被任何版本删除（迁移源）', () => {
+    expect(db.tables.map((table) => table.name)).toContain('noteVersions');
+    const indexNames = (table: { schema: { indexes: { name: string }[] } }) =>
+      table.schema.indexes.map((index) => index.name);
+    expect(indexNames(db.noteVersions)).toContain('noteId');
+    expect(indexNames(db.notionMappings)).toContain('noteId');
+    expect(indexNames(db.connectorSync)).toContain('noteId');
+  });
+});
+
 describe('saveSubtitle / saveSummary 原子写（P2：无 delete→add）', () => {
   const cues = [{ start: 0, end: 1, text: '你好' }];
 
