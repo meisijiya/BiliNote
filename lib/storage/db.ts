@@ -89,6 +89,17 @@ export interface NoteVersionRow {
   createdAt: number;
 }
 
+/**
+ * 绑定的笔记根目录（单例行，id 固定为 'default'）。
+ * handle 为 FSA 目录句柄，可结构化克隆存入 IndexedDB；只展示 name，不存绝对路径。
+ */
+export interface BindingDirRow {
+  id: string;
+  name: string;
+  handle: FileSystemDirectoryHandle;
+  boundAt: number;
+}
+
 /** Notion 专用同步状态（含 conflict）；其他连接器无冲突检测（last-write-wins） */
 export type NotionSyncStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'conflict';
 
@@ -118,6 +129,7 @@ export const db = new Dexie('bilinote') as Dexie & {
   summaries: EntityTable<SummaryRow, 'id'>;
   notes: EntityTable<NoteRow, 'id'>;
   noteVersions: EntityTable<NoteVersionRow, 'id'>;
+  bindingDir: EntityTable<BindingDirRow, 'id'>;
   notionMappings: EntityTable<NotionMappingRow, 'id'>;
   chatSessions: EntityTable<ChatSession, 'id'>;
   chatTopics: EntityTable<ChatTopic, 'id'>;
@@ -178,6 +190,11 @@ db.version(6).stores({
 // v7：学习事件独立成表（只增不删），历史不再随笔记/缓存删除而回退
 db.version(7).stores({
   studyEvents: '++id, &key, day, kind, bvid, [day+kind]',
+});
+
+// v8：绑定笔记根目录（单行 handle + 目录名；纯加表，无数据迁移）
+db.version(8).stores({
+  bindingDir: 'id',
 });
 
 // ---------- 学习事件 ----------
