@@ -22,7 +22,6 @@ import {
   CheckIcon,
   CloudUploadIcon,
   FileTextIcon,
-  GraduationCapIcon,
   LightbulbIcon,
   ListTreeIcon,
   NotebookPenIcon,
@@ -38,12 +37,11 @@ import {
 } from '../../components/icons';
 import { formatTimestamp } from '../../lib/types';
 import {
-  deleteSummaryCache,
   getCachedSummaryByStyle,
   getPrefs,
-  listCourseLibrary,
+  getVideo,
   setPrefs,
-  type LibraryCourse,
+  type NotionMappingRow,
   type SubtitleSource,
 } from '../../lib/storage';
 import {
@@ -299,18 +297,10 @@ export default function App() {
     [],
   );
 
-  // ---- 笔记风格 / 内容字号 / 课程库（跨域只读） ----
+  // ---- 笔记风格 / 内容字号 ----
   const [style, setStyle] = useState<NoteStyle>('standard');
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort | ''>('');
   const [contentScale, setContentScale] = useState(13);
-  const [library, setLibrary] = useState<LibraryCourse[] | null>(null);
-  const [viewing, setViewing] = useState<{
-    course: LibraryCourse;
-    result: AnalysisResult | null;
-    style: NoteStyle;
-    notes: NoteRecord[];
-  } | null>(null);
-  const [libraryNoteKey, setLibraryNoteKey] = useState<string | null>(null);
   const [allNotes, setAllNotes] = useState<NoteRecord[] | null>(null);
   /** 笔记页顶部搜索框：标题搜索（大小写不敏感、trim） */
   const [noteQuery, setNoteQuery] = useState('');
@@ -681,23 +671,22 @@ export default function App() {
     patchAt(currentKey, (v) => ({ ...v, status: 'ready', progress: EMPTY_VIEW.progress }));
   };
 
-  /** 非视频页的跳转：新标签打开 B站并按 ?t= 定位 */
-  const openVideoAt = (course: LibraryCourse, cid: number, seconds: number) => {
-    const idx = course.parts.findIndex((x) => x.cid === cid);
-    const p = idx >= 0 ? idx + 1 : 1;
-    const t = Math.floor(seconds);
-    const url = `https://www.bilibili.com/video/${course.bvid}?${p > 1 ? `p=${p}&` : ''}t=${t}`;
-    void browser.tabs.create({ url });
+  /** 非视频页的笔记跳转：新标签打开 B站并按分P与 ?t= 定位 */
+  const openAt = (bvid: string, cid: number, seconds: number) => {
+    void (async () => {
+      const video = await getVideo(bvid).catch(() => undefined);
+      const idx = video?.parts.findIndex((part) => part.cid === cid) ?? -1;
+      const p = idx >= 0 ? idx + 1 : 1;
+      const t = Math.floor(seconds);
+      const url = `https://www.bilibili.com/video/${bvid}?${p > 1 ? `p=${p}&` : ''}t=${t}`;
+      void browser.tabs.create({ url });
+    })();
   };
 
   const seek = (seconds: number) => {
     const c = ctxRef.current;
     if (c) {
       void browser.runtime.sendMessage({ type: 'seek', seconds, p: c.p }).catch(() => {});
-      return;
-    }
-    if (viewing) {
-      openVideoAt(viewing.course, viewing.course.latestCid, seconds);
       return;
     }
     // 无视频的笔记详情：新标签打开该笔记对应的视频与分P位置
@@ -930,15 +919,12 @@ export default function App() {
     void ensureTrashCleanup().catch(() => {});
   }, [activeTab]);
 
-  // 无视频上下文：进入课程库（只读）；笔记 Tab 拉全量笔记
+  // 无视频上下文：笔记 Tab 拉全量笔记
   useEffect(() => {
     if (ctx) {
-      setLibrary(null);
-      setViewing(null);
       setAllNotes(null);
       return;
     }
-    void listCourseLibrary().then(setLibrary);
     if (activeTab === 'notes') void loadAllNotes();
   }, [ctx?.bvid, ctx?.cid, activeTab, loadAllNotes]);
   const [chatState, setChatState] = useState<ChatStatePayload | null>(null);
@@ -1288,7 +1274,7 @@ export default function App() {
     saveToastTimer.current = setTimeout(() => setSaveToast(null), 3500);
   };
 
-  // ---- 风格 / 字号 / 课程库操作 ----
+  // ---- 风格 / 字号操作 ----
 
   const switchStyle = (next: NoteStyle) => {
     setStyle(next);
@@ -1324,43 +1310,6 @@ export default function App() {
       setNoteConflict(null);
       setIndexStale(false);
     })();
-  };
-
-  const refreshLibrary = async () => {
-    setLibrary(await listCourseLibrary());
-  };
-
-  const openCourse = async (course: LibraryCourse) => {
-    setLibraryNoteKey(null);
-    const row = await getCachedSummaryByStyle(
-      course.bvid,
-      course.latestCid,
-      course.latestStyle,
-    );
-    setViewing({
-      course,
-      result: row?.result ?? null,
-      style: course.latestStyle,
-      notes: await noteStore.list({ bvid: course.bvid }),
-    });
-  };
-
-  const switchViewingStyle = async (course: LibraryCourse, next: NoteStyle) => {
-    const row = await getCachedSummaryByStyle(course.bvid, course.latestCid, next);
-    setViewing((v) => (v ? { ...v, style: next, result: row?.result ?? null } : v));
-  };
-
-  /** 非视频页里按笔记/课程定位播放位置 */
-  const openAt = (bvid: string, cid: number, seconds: number) => {
-    const course =
-      library?.find((c) => c.bvid === bvid) ?? (viewing?.course.bvid === bvid ? viewing.course : null);
-    if (course) {
-      openVideoAt(course, cid, seconds);
-      return;
-    }
-    void browser.tabs.create({
-      url: `https://www.bilibili.com/video/${bvid}?t=${Math.floor(seconds)}`,
-    });
   };
 
   const [scaleOpen, setScaleOpen] = useState(false);
@@ -1590,173 +1539,27 @@ export default function App() {
           <p className="text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
         )}
 
+
         {status === 'no-video' && (
-          <div className="space-y-3">
-            <p className="text-xs text-ink-2 dark:text-ink-2-dark">
-              当前不在 B站视频页。以下是已解析的课程，可只读查看；要解析新视频请打开 bilibili.com 播放页。
-            </p>
-            {library === null ? (
-              <p className="text-xs text-ink-2 dark:text-ink-2-dark">加载中…</p>
-            ) : library.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 py-12 text-center">
-                <GraduationCapIcon
-                  size={40}
-                  strokeWidth={1.5}
-                  className="text-ink-3 dark:text-ink-3-dark"
-                />
-                <p className="text-[15px] font-medium">课程库还是空的。</p>
-                <p className="text-xs text-ink-2 dark:text-ink-2-dark">
-                  打开 bilibili.com 的任意视频播放页并完成一次分析，这里就会出现。
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {library.map((c) => (
-                  <button
-                    key={c.bvid}
-                    type="button"
-                    onClick={() => void openCourse(c)}
-                    className={`flex w-full items-center gap-3 rounded-[12px] border bg-card dark:bg-card-dark p-2.5 text-left transition-colors hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer ${
-                      viewing?.course.bvid === c.bvid
-                        ? 'border-brand-500'
-                        : 'border-line dark:border-line-dark'
-                    }`}
-                  >
-                    {c.cover ? (
-                      <img
-                        src={c.cover}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                        className="h-[48px] w-[76px] shrink-0 rounded-lg object-cover"
-                      />
-                    ) : (
-                      <span className="flex h-[48px] w-[76px] shrink-0 items-center justify-center rounded-lg gradient-brand">
-                        <ClapperboardIcon size={18} className="text-white" />
-                      </span>
-                    )}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-medium">{c.title}</span>
-                      <span className="mt-0.5 block truncate text-xs text-ink-3 dark:text-ink-3-dark">
-                        {c.owner || '未知UP'} ·{' '}
-                        {c.styles.length > 0
-                          ? c.styles.map((st) => noteStyleLabel(st)).join(' / ')
-                          : '无分析'}
-                        {c.hasNotes ? ' · 有笔记' : ''}
-                      </span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {viewing && (
-              <Card>
-                <div className="flex items-center justify-between gap-2">
-                  <p className="min-w-0 flex-1 truncate text-[13px] font-medium">
-                    {viewing.course.title}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (
-                        !confirm(
-                          `确定删除《${viewing.course.title}》的全部分析缓存？笔记会保留。`,
-                        )
-                      )
-                        return;
-                      void deleteSummaryCache(viewing.course.bvid).then(async () => {
-                        setViewing(null);
-                        await refreshLibrary();
-                        showToast('已删除该课程的分析缓存');
-                      });
-                    }}
-                    className="shrink-0 text-xs text-ink-3 dark:text-ink-3-dark hover:text-red-500 transition-colors cursor-pointer"
-                    title="删除该课程的全部分析结果缓存（笔记保留）"
-                  >
-                    删除分析缓存
-                  </button>
-                </div>
-
-                {viewing.course.styles.length > 1 && (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {viewing.course.styles.map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() => void switchViewingStyle(viewing.course, st)}
-                        className={`rounded-full px-2 py-0.5 text-xs transition-colors cursor-pointer ${
-                          st === viewing.style
-                            ? 'bg-brand-soft dark:bg-brand-soft-dark text-brand-500 dark:text-brand-300'
-                            : 'bg-surface-2 dark:bg-surface-2-dark text-ink-2 dark:text-ink-2-dark'
-                        }`}
-                      >
-                        {noteStyleLabel(st)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <div className="mt-3 max-h-[420px] overflow-y-auto rounded-[10px] border border-line dark:border-line-dark p-3">
-                  {viewing.result ? (
-                    <MarkdownPreview
-                      markdown={
-                        analysisToMarkdown(viewing.result) +
-                        blocksToMarkdown(viewing.result.sections.flatMap((sec) => sec.blocks ?? []))
-                      }
-                      onSeek={seek}
-                    />
-                  ) : (
-                    <p className="text-xs text-ink-2 dark:text-ink-2-dark">该课程暂无分析结果。</p>
-                  )}
-                </div>
-
-                {viewing.notes.length > 0 && (
-                  <div className="mt-3 space-y-1">
-                    <p className="text-xs font-medium text-ink-2 dark:text-ink-2-dark">笔记</p>
-                    {viewing.notes.map((n) => (
-                      <div key={n.noteKey}>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLibraryNoteKey(
-                              libraryNoteKey === n.noteKey ? null : n.noteKey,
-                            )
-                          }
-                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-surface-2 dark:hover:bg-surface-2-dark cursor-pointer"
-                        >
-                          <span className="min-w-0 flex-1 truncate">{n.title}</span>
-                          <span className="shrink-0 text-ink-3 dark:text-ink-3-dark tnum">
-                            {new Date(n.updatedAt).toLocaleDateString('zh-CN')}
-                          </span>
-                        </button>
-                        {libraryNoteKey === n.noteKey &&
-                          (noteAccess?.canReadContent ?? true) && (
-                          <div className="border-t border-line dark:border-line-dark px-2 py-2">
-                            <div className="max-h-72 overflow-y-auto">
-                              <MarkdownPreview
-                                markdown={
-                                  n.blocks?.length
-                                    ? stripBlocksFromContent(n.contentMd, n.blocks)
-                                    : n.contentMd
-                                }
-                                onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
-                              />
-                            </div>
-                            {n.blocks && n.blocks.length > 0 && (
-                              <VisualBlocks
-                                blocks={n.blocks}
-                                onSeek={(sec) => openAt(n.bvid, n.cid, sec)}
-                              />
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </Card>
-            )}
-          </div>
+          <Card>
+            <div className="flex flex-col items-center gap-2 py-10 text-center">
+              <ClapperboardIcon
+                size={40}
+                strokeWidth={1.5}
+                className="text-ink-3 dark:text-ink-3-dark"
+              />
+              <p className="text-[15px] font-medium">打开 B站视频页后在这里查看课程</p>
+              <p className="text-xs text-ink-2 dark:text-ink-2-dark">
+                在 bilibili.com 的播放页打开本面板，即可分析当前视频、切换风格并存为笔记。
+              </p>
+              <p className="text-xs text-ink-2 dark:text-ink-2-dark">
+                已保存的历史笔记请到「笔记」页查看。
+              </p>
+              <Button variant="ghost" size="sm" onClick={() => switchTab('notes')}>
+                去笔记页
+              </Button>
+            </div>
+          </Card>
         )}
 
         {ctx && status !== 'no-video' && status !== 'loading' && (
