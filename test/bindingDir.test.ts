@@ -3,13 +3,17 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { db } from '../lib/storage';
 import {
+  BINDING_CANDIDATE_ROW_ID,
   BINDING_DIR_ROW_ID,
   NOTES_DIR_NAME,
   canWriteNotes,
+  clearBindingCandidate,
   clearBindingDir,
+  loadBindingCandidate,
   loadBindingDir,
   requestBindingPermission,
   resolveBindingState,
+  saveBindingCandidate,
   saveBindingDir,
 } from '../lib/notes/bindingDir';
 import { fakeDirectoryHandle } from './fakeDirectoryHandle';
@@ -137,5 +141,21 @@ describe('绑定目录持久化', () => {
 
     await clearBindingDir();
     expect(await loadBindingDir()).toBeNull();
+  });
+
+  it('候选目录与正式绑定分开存放：失败重试期间旧绑定不变', async () => {
+    const current = { name: '旧目录' } as unknown as FileSystemDirectoryHandle;
+    await saveBindingDir(current);
+    const candidate = { name: '新目录' } as unknown as FileSystemDirectoryHandle;
+
+    await saveBindingCandidate(candidate);
+
+    expect((await loadBindingCandidate())?.name).toBe('新目录');
+    expect(await loadBindingDir()).toMatchObject({ id: BINDING_DIR_ROW_ID, name: '旧目录' });
+
+    await clearBindingCandidate();
+    expect(await loadBindingCandidate()).toBeNull();
+    expect(await loadBindingDir()).toMatchObject({ id: BINDING_DIR_ROW_ID, name: '旧目录' });
+    expect(BINDING_CANDIDATE_ROW_ID).not.toBe(BINDING_DIR_ROW_ID);
   });
 });

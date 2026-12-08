@@ -23,6 +23,7 @@ import {
 } from './blocksSidecar';
 import { computeContentHash } from './contentHash';
 import { TRASH_DIR } from './history';
+import type { ChangeBindingReport } from './bindingCopy';
 import {
   historyBlocksName,
   historyDirectoryPath,
@@ -314,7 +315,17 @@ export interface FileService {
   purgeTrashEntry(entryName: string): Promise<void>;
   /** 永久删除所有 `deletedAt < before` 的条目；单条失败跳过并报告 */
   cleanupTrash(options: { before: number }): Promise<TrashCleanupResult>;
+  /**
+   * 更换绑定目录：把当前 `BiliNote/` 树复制到候选新目录、逐文件校验通过后才切换。
+   * 实现只在 offscreen（唯一 writer）注入；其他环境抛 `unsupported`。
+   */
+  changeBindingDirectory(): Promise<ChangeBindingReport>;
   whenIdle(): Promise<void>;
+}
+
+/** 文件服务的可选能力：真实 offscreen 注入，测试与面板适配器透传 */
+export interface FileServiceExtras {
+  changeBindingDirectory?: () => Promise<ChangeBindingReport>;
 }
 
 async function resolveParent(
@@ -670,7 +681,10 @@ async function createTrashEntry(
  * 创建文件服务。`provider` 每次操作都会重新解析目录与权限：
  * 权限在队列等待期间被收回时，排队中的写也会失败而不是写入缓存。
  */
-export function createFileService(provider: NotesDirectoryProvider): FileService {
+export function createFileService(
+  provider: NotesDirectoryProvider,
+  extras: FileServiceExtras = {},
+): FileService {
   const queue = createSerialQueue();
 
   return {
@@ -1129,6 +1143,18 @@ export function createFileService(provider: NotesDirectoryProvider): FileService
           throw mapFsError(error, '清理回收站', TRASH_DIR);
         }
       });
+    },
+
+    async changeBindingDirectory(): Promise<ChangeBindingReport> {
+      const handler = extras.changeBindingDirectory;
+      if (!handler) {
+        throw new FileServiceError(
+          'unsupported',
+          '当前环境不支持更换绑定目录，请在设置页重试',
+        );
+      }
+      // 与笔记写入排在同一条队列：复制期间不会插入新的文件写入
+      return queue.run(handler);
     },
 
     whenIdle(): Promise<void> {

@@ -19,6 +19,7 @@ import {
   type TrashNoteResult,
   type TrashRestoreResult,
 } from './fileService';
+import type { ChangeBindingReport } from './bindingCopy';
 import type { NoteSource, NoteTemplate } from './types';
 import { type NoteFrontmatterMeta } from './frontmatter';
 
@@ -52,7 +53,8 @@ export type FileServiceRequest =
   | { op: 'listTrash' }
   | { op: 'restoreTrash'; entryName: string }
   | { op: 'purgeTrash'; entryName: string }
-  | { op: 'cleanupTrash'; before: number };
+  | { op: 'cleanupTrash'; before: number }
+  | { op: 'changeBindingDirectory' };
 
 export interface FileServiceMessage {
   target: typeof OFFSCREEN_TARGET;
@@ -329,6 +331,8 @@ async function executeRequest(
       }
       return service.cleanupTrash({ before: raw.before });
     }
+    case 'changeBindingDirectory':
+      return service.changeBindingDirectory();
     default:
       throw invalidRequest(`不支持的文件操作：${String(raw.op)}`);
   }
@@ -381,4 +385,5 @@ export type FileServiceData =
   | TrashNoteResult
   | TrashRestoreResult
   | TrashCleanupResult
+  | ChangeBindingReport
   | null;
