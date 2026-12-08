@@ -34,23 +34,17 @@ import {
 } from '../../components/icons';
 import { formatTimestamp } from '../../lib/types';
 import {
-  createNote,
-  deleteNote,
   deleteSummaryCache,
   getCachedSummaryByStyle,
-  getNote,
   getPrefs,
-  listAllNotes,
   listCourseLibrary,
-  listNotesByVideo,
-  NoteRevConflict,
-  saveNoteCAS,
   setPrefs,
   type LibraryCourse,
   type NoteRow,
   type NotionMappingRow,
   type SubtitleSource,
 } from '../../lib/storage';
+import { NoteConflictError, noteStore } from '../../lib/notes';
 import {
   ANALYZE_PORT,
   type AnalyzePortEvent,
@@ -599,7 +593,7 @@ export default function App() {
 
   const loadNotes = useCallback(async (bvid: string) => {
     try {
-      setNotes(await listNotesByVideo(bvid));
+      setNotes(await noteStore.list({ bvid }));
     } catch {
       /* IndexedDB 未就绪 */
     }
@@ -629,13 +623,13 @@ export default function App() {
     setSaving(true);
     try {
       const rev = noteRevRef.current;
-      await saveNoteCAS(id, { contentMd: content }, rev);
+      await noteStore.save(id, { contentMd: content }, { expectedRev: rev });
       noteRevRef.current = rev + 1;
       setSavedDraft(content);
       void browser.runtime.sendMessage({ type: 'noteSaved', noteId: id }).catch(() => {});
       void refreshSyncInfo(id);
     } catch (e) {
-      if (e instanceof NoteRevConflict) {
+      if (e instanceof NoteConflictError) {
         // 期间有问答记录被追加进笔记：以最新内容为准刷新编辑器（§9.13）
         const { latest } = e;
         noteRevRef.current = latest.rev ?? 1;
@@ -665,7 +659,7 @@ export default function App() {
       return;
     }
     void listCourseLibrary().then(setLibrary);
-    if (activeTab === 'notes') void listAllNotes().then(setAllNotes);
+    if (activeTab === 'notes') void noteStore.list().then(setAllNotes);
   }, [ctx?.bvid, ctx?.cid, activeTab]);
   const [chatState, setChatState] = useState<ChatStatePayload | null>(null);
   const [playbackTime, setPlaybackTime] = useState(0);
@@ -723,7 +717,7 @@ export default function App() {
       if (activeNoteIdRef.current !== m.noteId) return;
       void refreshSyncInfo(m.noteId);
       if (draftRef.current !== savedDraftRef.current) return; // 用户有未落盘修改：草稿优先
-      void getNote(m.noteId).then((note) => {
+      void noteStore.get(m.noteId).then((note) => {
         if (!note) return;
         if (activeNoteIdRef.current !== m.noteId) return;
         if (draftRef.current !== savedDraftRef.current) return;
@@ -743,7 +737,7 @@ export default function App() {
       setActiveTab('notes');
       if (!noteId || !ctxRef.current) return;
       await loadNotes(ctxRef.current.bvid);
-      const note = await getNote(noteId);
+      const note = await noteStore.get(noteId);
       if (!note) return;
       setActiveNoteId(note.id ?? null);
       noteRevRef.current = note.rev ?? 1;
@@ -795,7 +789,7 @@ export default function App() {
     if (note.id === activeNoteId) return;
     await flushDraft();
     // 折叠/切换期间后台可能追加了问答：以库里最新内容为准，列表行可能是旧快照
-    const fresh = note.id ? await getNote(note.id) : undefined;
+    const fresh = note.id ? await noteStore.get(note.id) : undefined;
     const src = fresh ?? note;
     setActiveNoteId(src.id ?? null);
     noteRevRef.current = src.rev ?? 1;
@@ -844,29 +838,29 @@ export default function App() {
       keptQa = hasQaSection(existing.contentMd);
       finalMd = mergeCourseIntoNote(existing.contentMd, courseMd);
       try {
-        const saved = await saveNoteCAS(
+        const saved = await noteStore.save(
           existing.id,
           { contentMd: finalMd, blocks, style, title },
-          existing.rev ?? 1,
+          { expectedRev: existing.rev ?? 1 },
         );
         noteId = saved.id;
         noteRev = saved.rev;
         mergedIntoExisting = true;
       } catch (e) {
-        if (!(e instanceof NoteRevConflict)) {
+        if (!(e instanceof NoteConflictError)) {
           setNoteNotice(`保存笔记失败：${(e as Error).message}`);
           setSaveToast({ text: `保存笔记失败：${(e as Error).message}`, tone: 'error' });
           return;
         }
         // 冲突：按最新行重放一次合并
         try {
-          const latest = await getNote(existing.id);
+          const latest = await noteStore.get(existing.id);
           keptQa = hasQaSection(latest?.contentMd ?? existing.contentMd);
           finalMd = mergeCourseIntoNote(latest?.contentMd ?? existing.contentMd, courseMd);
-          const saved = await saveNoteCAS(
+          const saved = await noteStore.save(
             existing.id,
             { contentMd: finalMd, blocks, style, title },
-            latest?.rev ?? (existing.rev ?? 1),
+            { expectedRev: latest?.rev ?? (existing.rev ?? 1) },
           );
           noteId = saved.id;
           noteRev = saved.rev;
@@ -878,7 +872,7 @@ export default function App() {
         }
       }
     } else {
-      const created = await createNote({
+      const created = await noteStore.create({
         bvid: c.bvid,
         cid: c.cid,
         title,
@@ -956,7 +950,7 @@ export default function App() {
       course,
       result: row?.result ?? null,
       style: course.latestStyle,
-      notes: await listNotesByVideo(course.bvid),
+      notes: await noteStore.list({ bvid: course.bvid }),
     });
   };
 
@@ -1030,7 +1024,7 @@ export default function App() {
 
   const removeNote = async (note: NoteRow) => {
     if (!note.id || !confirm(`确定删除笔记「${note.title}」？`)) return;
-    await deleteNote(note.id);
+    await noteStore.remove(note.id);
     showToast(`已删除笔记「${note.title}」`);
     if (activeNoteId === note.id) {
       setActiveNoteId(null);
