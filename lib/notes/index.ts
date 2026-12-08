@@ -5,6 +5,7 @@ export * from './frontmatter';
 export * from './safeSegment';
 export * from './contentHash';
 export * from './blocksSidecar';
+export * from './history';
 export * from './fileNoteStore';
 export { noteStore, resolveNoteAccess, getActiveNoteStore } from './activeStore';
 export type { NoteAccess, NoteStoreMode } from './activeStore';

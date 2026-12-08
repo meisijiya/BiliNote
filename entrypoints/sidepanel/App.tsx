@@ -201,6 +201,15 @@ export default function App() {
   const [syncBusy, setSyncBusy] = useState(false);
   /** 笔记区内联提示（身份守卫拦截 / CAS 冲突刷新 / 写盘失败） */
   const [noteNotice, setNoteNotice] = useState('');
+  /**
+   * 保存冲突：文件在手写者读取后被外部改过。草稿原样保留，等用户选择
+   * 「重新加载文件」（默认，文件赢）或「用我的版本覆盖」（旧文件进 .history/）。
+   */
+  const [noteConflict, setNoteConflict] = useState<{ latest?: NoteRecord } | null>(
+    null,
+  );
+  /** 打开笔记时发现索引落后于文件（外部改过）：提示可重新加载 */
+  const [indexStale, setIndexStale] = useState(false);
   /** 存笔记成功后的轻提示（含「查看笔记」入口） */
   const [saveToast, setSaveToast] = useState<{
     text: string;
@@ -264,6 +273,8 @@ export default function App() {
   savedDraftRef.current = savedDraft;
   const activeNoteKeyRef = useRef(activeNoteKey);
   activeNoteKeyRef.current = activeNoteKey;
+  const noteConflictRef = useRef(noteConflict);
+  noteConflictRef.current = noteConflict;
   const noteAccessRef = useRef(noteAccess);
   noteAccessRef.current = noteAccess;
   /** 当前加载笔记的修订号（CAS），加载/保存成功/冲突刷新时同步 */
@@ -654,6 +665,8 @@ export default function App() {
     const content = draftRef.current;
     if (!key || content === savedDraftRef.current) return;
     if (noteAccessRef.current && !noteAccessRef.current.canWrite) return;
+    // 冲突未决时不自动重试：等用户选择重新加载或覆盖
+    if (noteConflictRef.current) return;
     setSaving(true);
     try {
       const rev = noteRevRef.current;
@@ -669,6 +682,7 @@ export default function App() {
       noteRevRef.current = saved.rev;
       noteHashRef.current = saved.contentHash;
       setSavedDraft(content);
+      setIndexStale(false);
       if (saved.id !== undefined) {
         void browser.runtime
           .sendMessage({ type: 'noteSaved', noteId: saved.id })
@@ -676,18 +690,18 @@ export default function App() {
         void refreshSyncInfo(saved.id);
       }
     } catch (e) {
-      const latest = conflictOf(e);
-      if (latest) {
-        // 期间有外部编辑 / 问答追加：以最新内容为准刷新编辑器（§9.13）
+      if (e instanceof NoteFileConflictError) {
+        // 文件赢：保留用户草稿，等用户在冲突面板选择「重新加载 / 用我的版本覆盖」
+        setNoteConflict(e.latest !== undefined ? { latest: e.latest } : {});
+        setNoteNotice('');
+      } else if (e instanceof NoteConflictError) {
+        // 问答追加等 Dexie 冲突：以最新内容为准刷新编辑器（§9.13）
+        const latest = e.latest;
         noteRevRef.current = latest.rev;
         noteHashRef.current = latest.contentHash;
         setDraft(latest.contentMd);
         setSavedDraft(latest.contentMd);
-        setNoteNotice(
-          e instanceof NoteFileConflictError
-            ? '笔记文件被外部修改，已重新加载最新内容'
-            : '检测到新问答记录，笔记已刷新',
-        );
+        setNoteNotice('检测到新问答记录，笔记已刷新');
         if (latest.id !== undefined) void refreshSyncInfo(latest.id);
       } else {
         const message = e instanceof Error ? e.message : String(e);
@@ -700,6 +714,78 @@ export default function App() {
   }, [refreshSyncInfo]);
 
   useEffect(() => () => void flushDraft(), [flushDraft]);
+
+  /**
+   * 冲突默认动作：重新加载文件（文件赢）。丢弃本地草稿，并以文件为准同步索引；
+   * 打开时发现索引落后也走这里。
+   */
+  const reloadFromFile = async (
+    notice = '已重新加载文件最新版本',
+  ): Promise<void> => {
+    const key = activeNoteKeyRef.current;
+    if (!key) return;
+    try {
+      const note =
+        (await noteStore.reload(key)) ?? (await noteStore.get(key));
+      if (!note) {
+        setNoteConflict(null);
+        setIndexStale(false);
+        setNoteNotice('笔记文件已不存在（可能被外部删除），无法重新加载');
+        return;
+      }
+      noteRevRef.current = note.rev;
+      noteHashRef.current = note.contentHash;
+      setDraft(note.contentMd);
+      setSavedDraft(note.contentMd);
+      setNoteConflict(null);
+      setIndexStale(false);
+      setNoteNotice(notice);
+      if (ctxRef.current) void loadNotes(ctxRef.current.bvid);
+    } catch (e) {
+      setNoteNotice(`重新加载笔记失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  /**
+   * 冲突非默认动作：用我的版本覆盖。文件服务会在提交前把被替换的外部版本
+   * 写入 `.history/`，所以覆盖不会丢对方内容。
+   */
+  const overwriteWithDraft = async (): Promise<void> => {
+    const key = activeNoteKeyRef.current;
+    if (!key) return;
+    const content = draftRef.current;
+    const latest = noteConflict?.latest;
+    setSaving(true);
+    try {
+      const saved = await noteStore.save(
+        key,
+        { contentMd: content },
+        {
+          ...(latest !== undefined
+            ? {
+                expectedRev: latest.rev,
+                ...(latest.contentHash !== undefined
+                  ? { expectedContentHash: latest.contentHash }
+                  : {}),
+              }
+            : {}),
+          force: true,
+        },
+      );
+      noteRevRef.current = saved.rev;
+      noteHashRef.current = saved.contentHash;
+      setSavedDraft(content);
+      setNoteConflict(null);
+      setIndexStale(false);
+      setNoteNotice('已用你的版本覆盖；被替换的文件已存入 .history/');
+      if (ctxRef.current) void loadNotes(ctxRef.current.bvid);
+      if (saved.id !== undefined) void refreshSyncInfo(saved.id);
+    } catch (e) {
+      setNoteNotice(`覆盖保存失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   // ---- 四 Tab + AI Chat 状态 ----
   const [activeTab, setActiveTab] = useState<TabKey>('course');
@@ -789,6 +875,7 @@ export default function App() {
         noteHashRef.current = note.contentHash;
         setDraft(note.contentMd);
         setSavedDraft(note.contentMd);
+        setIndexStale(note.indexStale === true);
       });
     };
     browser.runtime.onMessage.addListener(listener);
@@ -815,6 +902,9 @@ export default function App() {
       setPreview(true);
       setSyncInfo(null);
       setNoteNotice('');
+      setNoteConflict(null);
+      // 文件 rev/hash 与索引不一致（外部改过）：提示可重新加载，由用户决定何时接受
+      setIndexStale(note.indexStale === true);
       if (note.id !== undefined) void refreshSyncInfo(note.id);
     },
     [flushDraft, loadNotes, refreshSyncInfo],
@@ -844,6 +934,8 @@ export default function App() {
       setSavedDraft('');
       setSyncInfo(null);
       setNoteNotice('');
+      setNoteConflict(null);
+      setIndexStale(false);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在 bvid 变化时触发
   }, [ctx?.bvid, flushDraft]);
@@ -869,6 +961,8 @@ export default function App() {
     setPreview(false);
     setSyncInfo(null);
     setNoteNotice('');
+    setNoteConflict(null);
+    setIndexStale(src.indexStale === true);
   };
 
   /**
@@ -998,6 +1092,8 @@ export default function App() {
     setSavedDraft(finalMd);
     setPreview(true);
     setSyncInfo(null);
+    setNoteConflict(null);
+    setIndexStale(false);
     if (noteRowId !== undefined) {
       void browser.runtime.sendMessage({ type: 'noteSaved', noteId: noteRowId }).catch(() => {});
       void refreshSyncInfo(noteRowId);
@@ -1041,6 +1137,8 @@ export default function App() {
       const bvid = ctxRef.current?.bvid;
       if (bvid) await loadNotes(bvid);
       setActiveNoteKey(null);
+      setNoteConflict(null);
+      setIndexStale(false);
     })();
   };
 
@@ -1153,6 +1251,8 @@ export default function App() {
       setSavedDraft('');
       setSyncInfo(null);
       setNoteNotice('');
+      setNoteConflict(null);
+      setIndexStale(false);
     }
     if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
   };
@@ -1852,6 +1952,51 @@ export default function App() {
                               </Button>
                             )}
                           </div>
+
+                          {noteConflict && (
+                            <div className="space-y-2 rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+                              <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+                                <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+                                <span>
+                                  笔记文件已被外部修改，当前草稿尚未保存。重新加载会以文件为准、
+                                  丢弃未保存的修改；覆盖会把外部版本存入 .history/。
+                                </span>
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  disabled={saving}
+                                  onClick={() => void reloadFromFile()}
+                                >
+                                  重新加载文件
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={saving || !(noteAccess?.canWrite ?? true)}
+                                  onClick={() => void overwriteWithDraft()}
+                                >
+                                  {saving ? '覆盖中…' : '用我的版本覆盖'}
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+
+                          {indexStale && !noteConflict && (
+                            <div className="flex flex-wrap items-center gap-2 rounded-[10px] bg-surface-2 dark:bg-surface-2-dark px-3 py-2 text-xs text-ink-2 dark:text-ink-2-dark">
+                              <span className="flex-1">
+                                文件已被外部修改，索引仍是旧版本。可重新加载以同步。
+                              </span>
+                              <Button
+                                variant="link"
+                                size="sm"
+                                onClick={() => void reloadFromFile('已重新加载并同步索引')}
+                              >
+                                重新加载
+                              </Button>
+                            </div>
+                          )}
 
                           {syncInfo?.error && (
                             <p className="text-xs text-red-600 dark:text-red-400">
