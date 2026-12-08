@@ -353,19 +353,13 @@ async function appendTurnToNote(
 async function removeTurnFromNote(turnId: string, status: 'undone' | 'skipped'): Promise<void> {
   const turn = await getTurn(turnId);
   if (!turn) throw new Error('问答不存在');
+  const noteKey = turn.noteKey ?? (await noteKeyForTurn(turn));
   await deletePendingNoteWrite(turn.id);
   if (turn.noteEntryId) await deletePendingNoteWrite(turn.noteEntryId);
-  if (turn.noteWriteStatus === 'written') {
-    const noteKey = turn.noteKey ?? (await noteKeyForTurn(turn));
-    if (noteKey) {
-      const note = await removeChatTurn(
-        getBackgroundNoteStore(),
-        noteKey,
-        turn.noteEntryId ?? turn.id,
-      );
-      if (note) broadcastNoteChanged({ noteKey });
-    }
+  if (turn.noteWriteStatus === 'written' && noteKey) {
+    await removeChatTurn(getBackgroundNoteStore(), noteKey, turn.noteEntryId ?? turn.id);
   }
+  if (noteKey) broadcastNoteChanged({ noteKey });
   await updateTurn(turnId, { noteWriteStatus: status });
 }
 

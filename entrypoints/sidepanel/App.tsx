@@ -711,6 +711,7 @@ export default function App() {
       setNoteAccess(await resolveNoteAccess());
       const rows = await noteStore.list();
       setAllNotes(rows);
+      void countPendingNoteWritesByNoteKey().then(setPendingWriteCounts).catch(() => {});
       return rows;
     } catch {
       setAllNotes([]);
