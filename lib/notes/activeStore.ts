@@ -12,7 +12,17 @@ import { loadBindingDir, resolveBindingState, type BindingStatus } from './bindi
 import { noteStore as dexieNoteStore } from './defaultStore';
 import { createFileNoteStore } from './fileNoteStore';
 import { createPanelFileService } from './panelFileService';
+import {
+  cleanupTrashNotes,
+  listTrashNotes,
+  purgeTrashNote,
+  restoreTrashNote,
+  type TrashCleanupOutcome,
+  type TrashDeps,
+  type TrashEntry,
+} from './trash';
 import type { NoteStore } from './types';
+import type { FileService } from './fileService';
 
 export type NoteStoreMode = 'file' | 'dexie-preview' | 'index-only';
 
@@ -40,14 +50,52 @@ export async function resolveNoteAccess(): Promise<NoteAccess> {
 }
 
 let fileStore: NoteStore | null = null;
+let panelFiles: FileService | null = null;
+
+/** 面板侧文件服务单例：所有请求仍经 background/offscreen，这里只复用客户端对象 */
+function panelFileService(): FileService {
+  panelFiles ??= createPanelFileService();
+  return panelFiles;
+}
 
 /** 文件化 store 单例（offscreen 队列是真正的串行点；这里复用实例避免重复构造） */
 function fileBackedNoteStore(): NoteStore {
   fileStore ??= createFileNoteStore({
-    files: createPanelFileService(),
+    files: panelFileService(),
     index: db.noteIndex,
   });
   return fileStore;
+}
+
+function trashDeps(): TrashDeps {
+  return { files: panelFileService(), index: db.noteIndex };
+}
+
+// ---- 回收站（UI 只通过这里访问，不直接构造文件服务） ----
+
+export function listTrashEntries(): Promise<TrashEntry[]> {
+  return listTrashNotes(trashDeps());
+}
+
+export function restoreTrashEntry(entryName: string) {
+  return restoreTrashNote(trashDeps(), entryName);
+}
+
+export function purgeTrashEntry(entryName: string): Promise<void> {
+  return purgeTrashNote(trashDeps(), entryName);
+}
+
+let cleanupInFlight: Promise<TrashCleanupOutcome> | null = null;
+
+/**
+ * 30 天清理的幂等入口（笔记页打开时调用）：同一次触发共享同一个 Promise；
+ * 完成后释放，下次打开可重试（权限恢复后补做）。
+ */
+export function ensureTrashCleanup(): Promise<TrashCleanupOutcome> {
+  cleanupInFlight ??= cleanupTrashNotes(trashDeps()).finally(() => {
+    cleanupInFlight = null;
+  });
+  return cleanupInFlight;
 }
 
 export async function getActiveNoteStore(): Promise<NoteStore> {

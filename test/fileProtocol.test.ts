@@ -220,3 +220,75 @@ describe('saveNoteFile 复合操作', () => {
     expect(badContent).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
   });
 });
+
+describe('回收站消息', () => {
+  it('trashNote / listTrash / restoreTrash / purgeTrash 走同一消息通道', async () => {
+    const dir = fakeDirectoryHandle({ files: { 'note.md': '# 标题' } });
+    const service = createFileService({ getDirectory: async () => dir });
+
+    const trashed = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: {
+        op: 'trashNote',
+        path: 'note.md',
+        noteKey: 'bv1-100-standard',
+        deletedAt: 5_000,
+      },
+    });
+    expect(trashed).toEqual({
+      ok: true,
+      data: { entryName: '5000-bv1-100-standard', movedPaths: [['note.md']] },
+    });
+
+    const listed = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'listTrash' },
+    });
+    expect(listed).toMatchObject({
+      ok: true,
+      data: [
+        {
+          entryName: '5000-bv1-100-standard',
+          noteKey: 'bv1-100-standard',
+          deletedAt: 5_000,
+          files: [{ path: ['.trash', '5000-bv1-100-standard', 'note.md'], kind: 'file' }],
+        },
+      ],
+    });
+
+    const restored = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'restoreTrash', entryName: '5000-bv1-100-standard' },
+    });
+    expect(restored).toMatchObject({ ok: true });
+    expect(dir.files.get('note.md')?.content).toBe('# 标题');
+
+    const purged = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'purgeTrash', entryName: '5000-bv1-100-standard' },
+    });
+    expect(purged).toEqual({ ok: true, data: null });
+  });
+
+  it('cleanupTrash 校验时间阈值；回收站操作拒绝非法参数', async () => {
+    const service = testService();
+
+    const badBefore = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'cleanupTrash', before: 'yesterday' },
+    });
+    expect(badBefore).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+
+    const missingKey = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'trashNote', path: 'note.md', deletedAt: 1 },
+    });
+    expect(missingKey).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+
+    const noEntry = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'restoreTrash', entryName: 'not-a-trash-name' },
+    });
+    expect(noEntry).toMatchObject({ ok: false, error: { code: 'invalid-path' } });
+  });
+});
