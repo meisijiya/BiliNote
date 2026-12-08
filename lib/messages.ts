@@ -51,14 +51,14 @@ export type BgRequest =
     }
   | { type: 'notionValidateToken'; token: string }
   | { type: 'notionSearchPages'; query: string }
-  | { type: 'notionSyncNote'; noteId: number; force?: boolean }
-  | { type: 'notionSyncStatus'; noteId: number }
+  | { type: 'notionSyncNote'; noteKey?: string; noteId?: number; force?: boolean }
+  | { type: 'notionSyncStatus'; noteKey?: string; noteId?: number }
   | { type: 'connectorTest'; profile: ConnectorProfile }
   | { type: 'imaListKnowledgeBases'; clientId: string; apiKey: string }
   | { type: 'yuqueListKnowledgeBases'; token: string; host: string }
   | { type: 'connectorList' }
-  | { type: 'connectorSyncStatus'; noteId: number }
-  | { type: 'noteSaved'; noteId: number }
+  | { type: 'connectorSyncStatus'; noteKey?: string; noteId?: number }
+  | { type: 'noteSaved'; noteKey?: string; noteId?: number }
   /** 面板发起的文件服务请求：由 background 确保 offscreen 存在并转发 */
   | { type: 'fileRequest'; request: FileServiceRequest }
   | { type: 'chatGetState'; bvid: string; cid: number }
@@ -72,7 +72,7 @@ export type BgRequest =
   | { type: 'getAnalysisJob'; bvid: string; p: number; style?: NoteStyle };
 
 /** Background → Side Panel 广播（无 sendResponse） */
-export type BgBroadcast = { type: 'noteChanged'; noteId: number };
+export type BgBroadcast = { type: 'noteChanged'; noteId?: number; noteKey?: string };
 
 export type BgResponse<T> =
   | { ok: true; data: T }

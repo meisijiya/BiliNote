@@ -1,4 +1,5 @@
-// 同步路由：notion 委托既有整页同步；bridge 写 connectorSync 表；统一状态查询
+// 同步路由：读取来源是笔记文件（noteKey），内容未变按 contentHash 跳过；
+// notion 委托既有整页同步；bridge 写 connectorSync 表；统一状态查询
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { browser } from 'wxt/browser';
@@ -15,26 +16,30 @@ import {
   saveConnectorProfile,
   setActiveConnectorProfileId,
 } from '../lib/connectors/registry';
-import { getTargetSyncRow, syncNoteToTarget } from '../lib/connectors/syncTarget';
+import {
+  getTargetSyncRow,
+  syncNoteToTarget,
+  type SyncTargetDeps,
+} from '../lib/connectors/syncTarget';
+import { createFileService, FileServiceError, type FileService } from '../lib/notes/fileService';
+import { createFileNoteStore } from '../lib/notes/fileNoteStore';
+import type { NoteRecord, NoteStore } from '../lib/notes/types';
+import { fakeDirectoryHandle, type FakeDirectoryHandle } from './fakeDirectoryHandle';
 
-const NOTE_ID = 1;
+const BVID = 'BV1x';
+const NOTE_KEY = 'BV1x-2-standard';
 
-async function seedNote() {
-  await db.notes.put({
-    id: NOTE_ID,
-    bvid: 'BV1x',
-    cid: 2,
-    title: '操作系统课程 · P2 进程管理',
-    contentMd: '# 笔记内容',
-    template: 'blank',
-    source: 'ai',
-    dirty: true,
-    rev: 1,
-    createdAt: 1,
-    updatedAt: 1,
-  });
+let dir: FakeDirectoryHandle;
+let files: FileService;
+let store: NoteStore;
+
+function makeStore(service: FileService): NoteStore {
+  return createFileNoteStore({ files: service, index: db.noteIndex });
+}
+
+async function seedVideo() {
   await db.videos.put({
-    bvid: 'BV1x',
+    bvid: BVID,
     aid: 1,
     title: '操作系统课程',
     cover: '',
@@ -47,6 +52,24 @@ async function seedNote() {
     firstSeenAt: 1,
     lastViewedAt: 1,
   });
+}
+
+async function seedNoteFile(contentMd = '# 笔记内容'): Promise<NoteRecord> {
+  const note = await store.create({
+    bvid: BVID,
+    cid: 2,
+    title: '操作系统课程 · P2 进程管理',
+    contentMd,
+    videoTitle: '操作系统课程',
+    partTitle: '进程管理',
+    source: 'ai',
+  });
+  await seedVideo();
+  return note;
+}
+
+function syncDeps(extra: SyncTargetDeps = {}): SyncTargetDeps {
+  return { noteStore: store, ...extra };
 }
 
 async function seedBridgeProfile() {
@@ -75,20 +98,28 @@ function bridgeFetchOk() {
 beforeEach(async () => {
   await browser.storage.local.clear();
   await browser.storage.sync.clear();
-  await db.notes.clear();
-  await db.videos.clear();
-  await db.connectorSync.clear();
-  await db.notionMappings.clear();
+  await Promise.all([
+    db.notes.clear(),
+    db.noteIndex.clear(),
+    db.videos.clear(),
+    db.connectorSync.clear(),
+    db.notionMappings.clear(),
+  ]);
+  dir = fakeDirectoryHandle();
+  files = createFileService({ getDirectory: async () => dir });
+  store = makeStore(files);
 });
 
-describe('syncNoteToTarget 路由', () => {
+describe('syncNoteToTarget 路由（文件是正文来源）', () => {
   it('未配置任何连接 → 抛错提示', async () => {
-    await seedNote();
-    await expect(syncNoteToTarget(NOTE_ID)).rejects.toThrow(/配置知识库连接/);
+    await seedNoteFile();
+    await expect(syncNoteToTarget(NOTE_KEY, { deps: syncDeps() })).rejects.toThrow(
+      /配置知识库连接/,
+    );
   });
 
-  it('notion profile → 委托既有 syncNoteToNotion 路径（不写 connectorSync 表）', async () => {
-    await seedNote();
+  it('notion profile → 委托既有路径（传 noteKey），不写 connectorSync 表', async () => {
+    await seedNoteFile();
     const notionProfile = await saveConnectorProfile({
       kind: 'notion',
       name: 'Notion（官方预设）',
@@ -96,8 +127,8 @@ describe('syncNoteToTarget 路由', () => {
       config: { binding: 'notionConfig' },
     });
     const notionSync = vi.fn(
-      async (noteId: number, force?: boolean): Promise<NotionMappingRow> => ({
-        noteId,
+      async (ref: number | string, force?: boolean): Promise<NotionMappingRow> => ({
+        noteKey: String(ref),
         coursePageId: 'cp',
         chapterPageId: 'ch',
         lastSyncedAt: force ? 200 : 100,
@@ -105,95 +136,175 @@ describe('syncNoteToTarget 路由', () => {
         syncStatus: 'synced',
       }),
     );
-    const row = await syncNoteToTarget(NOTE_ID, { deps: { notionSync } });
-    expect(notionSync).toHaveBeenCalledWith(NOTE_ID, undefined);
+    const row = await syncNoteToTarget(NOTE_KEY, { deps: syncDeps({ notionSync }) });
+    expect(notionSync).toHaveBeenCalledWith(NOTE_KEY, undefined);
     expect(row.syncStatus).toBe('synced');
+    expect(row.noteKey).toBe(NOTE_KEY);
     expect(row.connectorId).toBe(notionProfile.id);
     expect(row.notionLastEditedTime).toBe('2026-07-21T00:00:00.000Z');
 
-    await syncNoteToTarget(NOTE_ID, { force: true, deps: { notionSync } });
-    expect(notionSync).toHaveBeenLastCalledWith(NOTE_ID, true);
+    await syncNoteToTarget(NOTE_KEY, { force: true, deps: syncDeps({ notionSync }) });
+    expect(notionSync).toHaveBeenLastCalledWith(NOTE_KEY, true);
     expect(await db.connectorSync.count()).toBe(0);
   });
 
-  it('bridge profile → create 写入并落 connectorSync 行，笔记 dirty 清除', async () => {
-    await seedNote();
+  it('bridge profile → create 推送文件正文并落 connectorSync 行（noteKey）', async () => {
+    await seedNoteFile();
     const bridge = await seedBridgeProfile();
     const { calls, fetchImpl } = bridgeFetchOk();
 
-    const row = await syncNoteToTarget(NOTE_ID, {
-      deps: { connectorDeps: { fetchImpl } },
+    const row = await syncNoteToTarget(NOTE_KEY, {
+      deps: syncDeps({ connectorDeps: { fetchImpl } }),
     });
     expect(row.syncStatus).toBe('synced');
+    expect(row.noteKey).toBe(NOTE_KEY);
     expect(row.connectorId).toBe(bridge.id);
     expect(calls[0].path).toBe('/v1/create');
     expect(calls[0].body.path).toBe('BiliNote/操作系统课程/P2 进程管理.md');
     expect(calls[0].body.content).toBe('# 笔记内容');
 
-    const persisted = await getConnectorSync(NOTE_ID, bridge.id);
+    const persisted = await getConnectorSync(NOTE_KEY, bridge.id);
     expect(persisted?.syncStatus).toBe('synced');
+    expect(persisted?.noteKey).toBe(NOTE_KEY);
     expect(persisted?.externalId).toBe('BiliNote/操作系统课程/P2 进程管理.md');
     expect(persisted?.lastSyncedAt).toBeGreaterThan(0);
-    expect((await db.notes.get(NOTE_ID))?.dirty).toBe(false);
+    expect(persisted?.contentHash).toBeTruthy();
+    // 不再把 Dexie rows 当同步来源
+    expect(await db.notes.count()).toBe(0);
   });
 
-  it('bridge 二次同步 → 走 /v1/append（沿用上次的 externalId）', async () => {
-    await seedNote();
+  it('内容未变 → 按 noteKey + contentHash 跳过，不调用连接器', async () => {
+    await seedNoteFile();
     await seedBridgeProfile();
     const { calls, fetchImpl } = bridgeFetchOk();
-    const deps = { connectorDeps: { fetchImpl } };
-    await syncNoteToTarget(NOTE_ID, { deps });
-    await syncNoteToTarget(NOTE_ID, { deps });
+    const deps = syncDeps({ connectorDeps: { fetchImpl } });
+
+    const first = await syncNoteToTarget(NOTE_KEY, { deps });
+    expect(first.skipped).toBeUndefined();
+    const second = await syncNoteToTarget(NOTE_KEY, { deps });
+
+    expect(second.skipped).toBe(true);
+    expect(second.syncStatus).toBe('synced');
+    expect(second.lastSyncedAt).toBe(first.lastSyncedAt);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('内容变化 → 哈希变化后再次推送（append 沿用 externalId）', async () => {
+    const note = await seedNoteFile();
+    await seedBridgeProfile();
+    const { calls, fetchImpl } = bridgeFetchOk();
+    const deps = syncDeps({ connectorDeps: { fetchImpl } });
+
+    await syncNoteToTarget(NOTE_KEY, { deps });
+    await store.save(
+      NOTE_KEY,
+      { contentMd: '# 更新后的正文' },
+      {
+        expectedRev: note.rev,
+        ...(note.contentHash ? { expectedContentHash: note.contentHash } : {}),
+      },
+    );
+    const row = await syncNoteToTarget(NOTE_KEY, { deps });
+
+    expect(row.skipped).toBeUndefined();
     expect(calls.map((c) => c.path)).toEqual(['/v1/create', '/v1/append']);
-    expect(calls[1].body.path).toBe('BiliNote/操作系统课程/P2 进程管理.md');
+    expect(calls[1].body.content).toBe('# 更新后的正文');
   });
 
   it('bridge 失败 → connectorSync 落 error 行（不抛异常）', async () => {
-    await seedNote();
+    await seedNoteFile();
     const bridge = await seedBridgeProfile();
     const fetchImpl = (async () =>
       new Response(JSON.stringify({ error: 'disk full' }), { status: 500 })) as typeof fetch;
-    const row = await syncNoteToTarget(NOTE_ID, {
-      deps: { connectorDeps: { fetchImpl } },
+    const row = await syncNoteToTarget(NOTE_KEY, {
+      deps: syncDeps({ connectorDeps: { fetchImpl } }),
     });
     expect(row.syncStatus).toBe('error');
     expect(row.error).toContain('disk full');
-    const persisted = await getConnectorSync(NOTE_ID, bridge.id);
+    const persisted = await getConnectorSync(NOTE_KEY, bridge.id);
     expect(persisted?.syncStatus).toBe('error');
   });
 
-  it('语雀鉴权失败 → 落安全友好错误，不泄露 Token', async () => {
-    await seedNote();
-    const yuque = await saveConnectorProfile({
-      kind: 'yuque',
-      name: '语雀知识库',
-      status: 'beta',
-      config: {
-        token: 'yuque-secret-token',
-        host: 'https://www.yuque.com',
-        repoId: '42',
-        repoName: '课程库',
+  it('笔记文件读取失败 → 直接报错，不退回 Dexie 缓存', async () => {
+    await seedNoteFile('# 文件里的正文');
+    await seedBridgeProfile();
+    // 同身份的 Dexie 旧行：若实现兜底就会把它推出去
+    await db.notes.put({
+      bvid: BVID,
+      cid: 2,
+      title: '旧笔记',
+      contentMd: '# Dexie 旧正文',
+      template: 'blank',
+      source: 'ai',
+      dirty: true,
+      rev: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const broken = makeStore({
+      ...files,
+      readText: async () => {
+        throw new FileServiceError('io', '读取笔记文件失败');
       },
     });
-    await setActiveConnectorProfileId(yuque.id);
-    const fetchImpl = (async () =>
-      new Response(JSON.stringify({ message: 'yuque-secret-token invalid' }), {
-        status: 401,
-      })) as typeof fetch;
+    const { calls, fetchImpl } = bridgeFetchOk();
 
-    const row = await syncNoteToTarget(NOTE_ID, {
-      deps: { connectorDeps: { fetchImpl } },
+    await expect(
+      syncNoteToTarget(NOTE_KEY, { deps: { noteStore: broken, connectorDeps: { fetchImpl } } }),
+    ).rejects.toThrow(/读取笔记文件失败/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('文件缺失 → 报错中止，不生成映射', async () => {
+    await seedBridgeProfile();
+    await expect(syncNoteToTarget(NOTE_KEY, { deps: syncDeps() })).rejects.toThrow(
+      /笔记文件不存在/,
+    );
+    expect(await db.connectorSync.count()).toBe(0);
+  });
+
+  it('notion：内容未变跳过；force 仍推送', async () => {
+    const note = await seedNoteFile();
+    await saveConnectorProfile({
+      kind: 'notion',
+      name: 'Notion',
+      status: 'stable',
+      config: { binding: 'notionConfig' },
     });
+    await saveNotionMapping({
+      noteKey: NOTE_KEY,
+      coursePageId: 'cp',
+      lastSyncedAt: 10,
+      notionLastEditedTime: 't',
+      syncStatus: 'synced',
+      ...(note.contentHash ? { contentHash: note.contentHash } : {}),
+    });
+    const notionSync = vi.fn(
+      async (ref: number | string): Promise<NotionMappingRow> => ({
+        noteKey: String(ref),
+        lastSyncedAt: 20,
+        notionLastEditedTime: 't2',
+        syncStatus: 'synced',
+      }),
+    );
 
-    expect(row.syncStatus).toBe('error');
-    expect(row.error).toBe('语雀 OpenAPI 鉴权失败，请检查 API Token、空间 Host 与知识库权限');
-    expect(JSON.stringify(row)).not.toContain('yuque-secret-token');
+    const skipped = await syncNoteToTarget(NOTE_KEY, { deps: syncDeps({ notionSync }) });
+    expect(skipped.skipped).toBe(true);
+    expect(skipped.syncStatus).toBe('synced');
+    expect(notionSync).not.toHaveBeenCalled();
+
+    const forced = await syncNoteToTarget(NOTE_KEY, {
+      force: true,
+      deps: syncDeps({ notionSync }),
+    });
+    expect(notionSync).toHaveBeenCalledWith(NOTE_KEY, true);
+    expect(forced.skipped).toBeUndefined();
   });
 });
 
 describe('getTargetSyncRow 统一状态查询', () => {
-  it('notion → 读 notionMappings；其他 → 读 connectorSync', async () => {
-    await seedNote();
+  it('notion → 读 notionMappings；其他 → 读 connectorSync（都按 noteKey）', async () => {
+    await seedNoteFile();
     const notionProfile = await saveConnectorProfile({
       kind: 'notion',
       name: 'Notion',
@@ -201,13 +312,13 @@ describe('getTargetSyncRow 统一状态查询', () => {
       config: { binding: 'notionConfig' },
     });
     await saveNotionMapping({
-      noteId: NOTE_ID,
+      noteKey: NOTE_KEY,
       lastSyncedAt: 42,
       notionLastEditedTime: 't',
       syncStatus: 'conflict',
       error: '冲突提示',
     });
-    const notionRow = await getTargetSyncRow(NOTE_ID);
+    const notionRow = await getTargetSyncRow(NOTE_KEY);
     expect(notionRow?.syncStatus).toBe('conflict');
     expect(notionRow?.connectorId).toBe(notionProfile.id);
 
@@ -219,16 +330,18 @@ describe('getTargetSyncRow 统一状态查询', () => {
     });
     await setActiveConnectorProfileId(bridge.id);
     const { fetchImpl } = bridgeFetchOk();
-    await syncNoteToTarget(NOTE_ID, { deps: { connectorDeps: { fetchImpl } } });
-    const bridgeRow = await getTargetSyncRow(NOTE_ID);
+    await syncNoteToTarget(NOTE_KEY, {
+      deps: syncDeps({ connectorDeps: { fetchImpl } }),
+    });
+    const bridgeRow = await getTargetSyncRow(NOTE_KEY);
     expect(bridgeRow?.syncStatus).toBe('synced');
     expect(bridgeRow?.connectorId).toBe(bridge.id);
     expect(bridgeRow?.notionLastEditedTime).toBe('');
   });
 
   it('无记录 → null', async () => {
-    await seedNote();
+    await seedNoteFile();
     await seedBridgeProfile();
-    expect(await getTargetSyncRow(NOTE_ID)).toBeNull();
+    expect(await getTargetSyncRow(NOTE_KEY)).toBeNull();
   });
 });

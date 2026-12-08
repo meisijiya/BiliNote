@@ -64,6 +64,7 @@ import {
   type ModelProfile,
   type NoteRow,
   type SubtitleSource,
+  type SyncRef,
 } from '../lib/storage';
 import {
   appendQaBlock,
@@ -114,6 +115,7 @@ import {
   type VideoContextInfo,
 } from '../lib/messages';
 import { FileServiceError } from '../lib/notes/fileService';
+import { makeNoteKey } from '../lib/notes/noteKey';
 import {
   fileServiceErrorPayload,
   isOffscreenMessage,
@@ -145,21 +147,24 @@ async function getActiveTabId(): Promise<number | null> {
 
 // ---------- 知识库同步（串行队列，PRD F-07 / 6.5；路由到当前默认写入目标） ----------
 
-async function doSyncNote(noteId: number, force?: boolean): Promise<TargetSyncRow> {
-  return syncNoteToTarget(noteId, { force });
+async function doSyncNote(ref: SyncRef, force?: boolean): Promise<TargetSyncRow> {
+  return syncNoteToTarget(ref, { force });
 }
 
 // 所有同步任务经同一队列串行执行（配合客户端限流，避免突发请求打满 3 QPS）
 let syncChain: Promise<unknown> = Promise.resolve();
 
-function enqueueSync(noteId: number, force?: boolean): Promise<TargetSyncRow> {
-  const job = syncChain.then(() => doSyncNote(noteId, force));
+function enqueueSync(ref: SyncRef, force?: boolean): Promise<TargetSyncRow> {
+  const job = syncChain.then(() => doSyncNote(ref, force));
   syncChain = job.catch(() => undefined);
   return job;
 }
 
-/** 笔记保存后的自动同步（prefs.autoSyncNotion，默认开；目标 = 当前默认知识库连接） */
-async function maybeAutoSync(noteId: number): Promise<void> {
+/**
+ * 笔记保存后的自动同步（prefs.autoSyncNotion，**默认关闭**；目标 = 当前默认知识库连接）。
+ * 文件化笔记按 noteKey 直接推送；旧数字行号只有已落盘为文件时才推送。
+ */
+async function maybeAutoSync(ref: number | string): Promise<void> {
   const prefs = await getPrefs();
   if (!prefs.autoSyncNotion) return;
   const profile = await getActiveConnectorProfile();
@@ -169,18 +174,23 @@ async function maybeAutoSync(noteId: number): Promise<void> {
     const config = await getNotionConfig();
     if (!config?.token || !config.rootPageId) return;
   }
-  await enqueueSync(noteId);
+  let noteKey = ref;
+  if (typeof ref === 'number') {
+    const note = await getNote(ref);
+    if (!note) return;
+    noteKey = makeNoteKey({ bvid: note.bvid, cid: note.cid, style: note.style });
+    // 未落盘为文件（迁移前）没有可同步的正文来源，静默跳过
+    if (!(await db.noteIndex.get(noteKey))) return;
+  }
+  await enqueueSync(noteKey);
 }
 
 /**
  * SW 启动恢复（P2：防抖/队列只在内存，SW 被杀后 syncing 行会卡死）：
- * 1. 上次崩溃前处于 syncing 的行一律归位 pending（notionMappings + connectorSync）；
- * 2. 当前默认连接维度下，把 pending / error 行重新入队（笔记已删除的静默跳过）。
+ * 上次崩溃前处于 syncing 的映射行一律归位 pending（notionMappings + connectorSync）。
+ * **不重新入队**：外部同步默认手动，重启后不得自动重放 pending 同步。
  */
 async function rehydrateSyncQueue(): Promise<void> {
-  const profile = await getActiveConnectorProfile();
-  if (!profile) return;
-
   const staleNotion = await db.notionMappings.where('syncStatus').equals('syncing').toArray();
   for (const row of staleNotion) {
     await saveNotionMapping({ ...row, syncStatus: 'pending', error: undefined });
@@ -190,26 +200,6 @@ async function rehydrateSyncQueue(): Promise<void> {
   );
   for (const row of staleConnector) {
     await saveConnectorSync({ ...row, syncStatus: 'pending', error: undefined });
-  }
-
-  const noteIds = new Set<number>();
-  if (profile.kind === 'notion') {
-    const rows = await db.notionMappings
-      .where('syncStatus')
-      .anyOf('pending', 'error')
-      .toArray();
-    for (const r of rows) noteIds.add(r.noteId);
-  } else {
-    const rows = (await db.connectorSync.toArray()).filter(
-      (r) =>
-        r.connectorId === profile.id &&
-        (r.syncStatus === 'pending' || r.syncStatus === 'error'),
-    );
-    for (const r of rows) noteIds.add(r.noteId);
-  }
-  for (const noteId of noteIds) {
-    if (!(await getNote(noteId))) continue; // 笔记已删除：静默跳过
-    void enqueueSync(noteId).catch(() => {});
   }
 }
 
@@ -1268,12 +1258,15 @@ export default defineBackground(() => {
             return;
           }
           case 'notionSyncNote': {
-            const mapping = await enqueueSync(msg.noteId, msg.force);
+            const ref = msg.noteKey ?? msg.noteId;
+            if (ref === undefined) throw new Error('缺少笔记身份（noteKey）');
+            const mapping = await enqueueSync(ref, msg.force);
             sendResponse({ ok: true, data: mapping });
             return;
           }
           case 'notionSyncStatus': {
-            const mapping = await getNotionMapping(msg.noteId);
+            const ref = msg.noteKey ?? msg.noteId;
+            const mapping = ref === undefined ? undefined : await getNotionMapping(ref);
             sendResponse({ ok: true, data: mapping ?? null });
             return;
           }
@@ -1332,12 +1325,14 @@ export default defineBackground(() => {
             return;
           }
           case 'connectorSyncStatus': {
-            const row = await getTargetSyncRow(msg.noteId);
-            sendResponse({ ok: true, data: row ?? null });
+            const ref = msg.noteKey ?? msg.noteId;
+            const row = ref === undefined ? null : await getTargetSyncRow(ref);
+            sendResponse({ ok: true, data: row });
             return;
           }
           case 'noteSaved': {
-            await maybeAutoSync(msg.noteId);
+            const ref = msg.noteKey ?? msg.noteId;
+            if (ref !== undefined) await maybeAutoSync(ref);
             sendResponse({ ok: true, data: null });
             return;
           }

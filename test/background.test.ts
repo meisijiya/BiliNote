@@ -27,8 +27,8 @@ const control = vi.hoisted(() => ({
     | null
     | ((id: number, patch: { contentMd?: string }, rev: number) => Promise<unknown>),
   activeConnectorProfile: null as null | Record<string, unknown>,
-  syncNoteToTarget: null as null | ((noteId: number) => Promise<Record<string, unknown>>),
-  syncCalls: [] as number[],
+  syncNoteToTarget: null as null | ((ref: number | string) => Promise<Record<string, unknown>>),
+  syncCalls: [] as (number | string)[],
 }));
 
 const bg = vi.hoisted(() => {
@@ -153,9 +153,9 @@ vi.mock('../lib/connectors', () => ({
   getTargetSyncRow: async () => null,
   listConnectorProfiles: async () => [],
   getActiveConnectorProfileId: async () => null,
-  syncNoteToTarget: async (noteId: number) => {
-    control.syncCalls.push(noteId);
-    return control.syncNoteToTarget!(noteId);
+  syncNoteToTarget: async (ref: number | string) => {
+    control.syncCalls.push(ref);
+    return control.syncNoteToTarget!(ref);
   },
 }));
 
@@ -287,6 +287,15 @@ async function waitForEvent(port: FakePort, type: string): Promise<void> {
     },
     { timeout: 4000, interval: 10 },
   );
+}
+
+/** 直接调用 background 的 onMessage 监听器（模拟面板/选项页 sendMessage） */
+function sendMessage(msg: unknown): Promise<Record<string, unknown> | undefined> {
+  return new Promise((resolve) => {
+    for (const fn of bg.messageListeners) {
+      fn(msg, {}, (resp: unknown) => resolve(resp as Record<string, unknown>));
+    }
+  });
 }
 
 function ask(
@@ -969,8 +978,8 @@ describe('CHAT_PORT 契约', () => {
 
 // ---------- SW 启动同步队列恢复（P2） ----------
 
-describe('启动 rehydrate：stale syncing 归位 + pending/error 重新入队', () => {
-  it('notion 连接：syncing→pending，pending/error（含恢复的）入队，synced 与缺笔记的跳过', async () => {
+describe('SW 启动：syncing 归位 pending，不自动重放（外部同步默认手动）', () => {
+  it('stale syncing → pending；pending/error/synced 不动；不发起任何同步', async () => {
     const mk = (title: string) =>
       createNote({ bvid: 'BV1r', cid: 1, title, contentMd: '# x' });
     const nA = await mk('A（syncing 卡死）');
@@ -982,7 +991,6 @@ describe('启动 rehydrate：stale syncing 归位 + pending/error 重新入队',
     await db.notionMappings.add({ noteId: nB.id!, ...base, syncStatus: 'pending' });
     await db.notionMappings.add({ noteId: nC.id!, ...base, syncStatus: 'error', error: 'x' });
     await db.notionMappings.add({ noteId: nD.id!, ...base, syncStatus: 'synced' });
-    await db.notionMappings.add({ noteId: 999, ...base, syncStatus: 'pending' }); // 笔记不存在
 
     control.activeConnectorProfile = {
       id: 'notion-prof',
@@ -992,8 +1000,8 @@ describe('启动 rehydrate：stale syncing 归位 + pending/error 重新入队',
       config: {},
       createdAt: 1,
     };
-    control.syncNoteToTarget = async (noteId) => ({
-      noteId,
+    control.syncNoteToTarget = async (ref) => ({
+      noteKey: String(ref),
       connectorId: 'notion-prof',
       lastSyncedAt: 1,
       notionLastEditedTime: '',
@@ -1003,31 +1011,61 @@ describe('启动 rehydrate：stale syncing 归位 + pending/error 重新入队',
     startBg();
 
     await vi.waitFor(
-      () => {
-        expect([...control.syncCalls].sort((a, b) => a - b)).toEqual(
-          [nA.id!, nB.id!, nC.id!].sort((x, y) => x - y),
-        );
+      async () => {
+        expect((await getNotionMapping(nA.id!))?.syncStatus).toBe('pending');
       },
       { timeout: 4000, interval: 10 },
     );
-    expect(control.syncCalls).not.toContain(nD.id);
-    expect(control.syncCalls).not.toContain(999);
-    // 卡死的 syncing 行已归位 pending（mock 的同步不再回写，保持 pending）
-    expect((await getNotionMapping(nA.id!))?.syncStatus).toBe('pending');
+    expect((await getNotionMapping(nB.id!))?.syncStatus).toBe('pending');
+    expect((await getNotionMapping(nC.id!))?.syncStatus).toBe('error');
+    expect((await getNotionMapping(nD.id!))?.syncStatus).toBe('synced');
+    // 不重放：pending/error 不会在重启后自动入队
+    expect(control.syncCalls).toEqual([]);
+  });
+});
+
+// ---------- 自动同步默认关闭 ----------
+
+describe('笔记保存后的自动同步（prefs.autoSyncNotion，默认关）', () => {
+  function notionProfile() {
+    return {
+      id: 'notion-prof',
+      kind: 'notion',
+      name: 'Notion',
+      status: 'stable',
+      config: {},
+      createdAt: 1,
+    };
+  }
+
+  it('默认不自动 push（即使已配置连接）', async () => {
+    control.activeConnectorProfile = notionProfile();
+    startBg();
+    const resp = await sendMessage({ type: 'noteSaved', noteKey: 'BV1x-2-standard' });
+    expect(resp?.ok).toBe(true);
+    expect(control.syncCalls).toEqual([]);
   });
 
-  it('未配置连接：不动任何行', async () => {
-    const n = await createNote({ bvid: 'BV1r', cid: 1, title: 'A', contentMd: '# x' });
-    await db.notionMappings.add({
-      noteId: n.id!,
-      lastSyncedAt: 0,
+  it('设置页重新开启后按保存事件触发一次同步', async () => {
+    control.activeConnectorProfile = {
+      id: 'bridge-prof',
+      kind: 'local-bridge',
+      name: 'bridge',
+      status: 'stable',
+      config: {},
+      createdAt: 1,
+    };
+    control.syncNoteToTarget = async (ref) => ({
+      noteKey: String(ref),
+      connectorId: 'bridge-prof',
+      lastSyncedAt: 1,
       notionLastEditedTime: '',
-      syncStatus: 'syncing',
+      syncStatus: 'synced',
     });
-    control.activeConnectorProfile = null;
+    await setPrefs({ autoSyncNotion: true });
     startBg();
-    await new Promise((r) => setTimeout(r, 100));
-    expect(control.syncCalls).toEqual([]);
-    expect((await getNotionMapping(n.id!))?.syncStatus).toBe('syncing');
+    const resp = await sendMessage({ type: 'noteSaved', noteKey: 'BV1x-2-standard' });
+    expect(resp?.ok).toBe(true);
+    expect(control.syncCalls).toEqual(['BV1x-2-standard']);
   });
 });

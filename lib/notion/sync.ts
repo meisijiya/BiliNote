@@ -24,20 +24,21 @@
  * 其中的课程页/章节页 id；否则在该根页面下重建页面树并写入新映射 —— 旧根页面
  * 下的既有内容不动。
  */
-import type { NoteRow, NotionMappingRow } from '../storage/db';
+import type { NoteRow, NotionMappingRow, SyncRef } from '../storage/db';
 import { NotionError, type NotionClient } from './client';
 import { markdownToNotionBlocks } from './markdown';
 import { syncMarkdown } from '../summarize/markdown';
 
-/** 同步所需的存储操作（background 用 Dexie 实现；测试用内存实现） */
+/** 同步所需的存储操作（background 用文件 + Dexie 实现；测试用内存实现） */
 export interface SyncStorage {
-  getNote(noteId: number): Promise<NoteRow | undefined>;
+  /** 笔记身份：noteKey（文件化笔记）或旧数字行号 */
+  getNote(ref: SyncRef): Promise<NoteRow | undefined>;
   getVideo(
     bvid: string,
   ): Promise<
     { title: string; pages: { cid: number; page?: number; part: string }[] } | undefined
   >;
-  getMapping(noteId: number): Promise<NotionMappingRow | undefined>;
+  getMapping(ref: SyncRef): Promise<NotionMappingRow | undefined>;
   saveMapping(row: NotionMappingRow): Promise<void>;
   /** 同视频已有笔记在同一 scope 下建过的课程页（避免每个分 P 重复建课程页） */
   findCoursePageId(
@@ -45,7 +46,7 @@ export interface SyncStorage {
     scope: { rootPageId: string; botId?: string },
   ): Promise<string | undefined>;
   /** 同步成功后清除笔记 dirty 标记 */
-  markNoteClean(noteId: number): Promise<void>;
+  markNoteClean(ref: SyncRef): Promise<void>;
 }
 
 export interface SyncNoteParams {
@@ -53,7 +54,9 @@ export interface SyncNoteParams {
   rootPageId: string;
   /** 集成 bot id（users/me）；可选 —— 与映射双侧都已知时才参与 scope 校验 */
   botId?: string;
-  noteId: number;
+  /** 笔记身份：文件化笔记传 noteKey；旧调用方仍可只传 noteId */
+  noteKey?: string;
+  noteId?: number;
   force?: boolean;
   storage: SyncStorage;
 }
@@ -71,11 +74,12 @@ export async function syncNoteToNotion(
   params: SyncNoteParams,
 ): Promise<NotionMappingRow> {
   const { client, rootPageId, botId, force, storage } = params;
-  const note = await storage.getNote(params.noteId);
-  if (!note?.id) throw new Error('笔记不存在或已被删除');
-  const noteId = note.id;
+  const ref: SyncRef = params.noteKey ?? params.noteId!;
+  if (ref === undefined) throw new Error('缺少笔记身份（noteKey / noteId）');
+  const note = await storage.getNote(ref);
+  if (!note) throw new Error('笔记不存在或已被删除');
 
-  const existing = await storage.getMapping(noteId);
+  const existing = await storage.getMapping(ref);
   // C4：只有与当前同步根页面同 scope 的映射才可复用页面 id；
   // 换了根页面（或升级前的旧映射无 rootPageId）→ 重建页面树、写新映射，旧树内容不动
   const inScope = (m: NotionMappingRow | undefined): m is NotionMappingRow =>
@@ -83,8 +87,10 @@ export async function syncNoteToNotion(
     m.rootPageId === rootPageId &&
     (!botId || !m.botId || m.botId === botId);
   const scoped = inScope(existing) ? existing : undefined;
+  const identity =
+    params.noteKey !== undefined ? { noteKey: params.noteKey } : { noteId: params.noteId! };
   const base: NotionMappingRow = scoped ?? {
-    noteId,
+    ...identity,
     rootPageId,
     ...(botId ? { botId } : {}),
     lastSyncedAt: 0,
@@ -197,9 +203,10 @@ export async function syncNoteToNotion(
       notionLastEditedTime: page.lastEditedTime,
       syncStatus: 'synced',
       error: undefined,
+      ...(note.contentHash ? { contentHash: note.contentHash } : {}),
     };
     await storage.saveMapping(done);
-    await storage.markNoteClean(noteId);
+    await storage.markNoteClean(ref);
     return done;
   } catch (e) {
     return fail(e);

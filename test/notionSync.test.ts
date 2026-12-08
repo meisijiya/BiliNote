@@ -16,11 +16,11 @@ function memStorage() {
     { title: string; pages: { cid: number; page?: number; part: string }[] }
   >();
   const storage: SyncStorage = {
-    getNote: async (id) => notes.get(id),
+    getNote: async (ref) => notes.get(ref as number),
     getVideo: async (bvid) => videos.get(bvid),
-    getMapping: async (id) => mappings.get(id),
+    getMapping: async (ref) => mappings.get(ref as number),
     saveMapping: async (row) => {
-      mappings.set(row.noteId, { ...row });
+      mappings.set(row.noteId!, { ...row });
     },
     findCoursePageId: async (bvid, scope) => {
       for (const n of notes.values()) {
@@ -34,9 +34,9 @@ function memStorage() {
       }
       return undefined;
     },
-    markNoteClean: async (id) => {
-      const n = notes.get(id);
-      if (n) notes.set(id, { ...n, dirty: false });
+    markNoteClean: async (ref) => {
+      const n = notes.get(ref as number);
+      if (n) notes.set(ref as number, { ...n, dirty: false });
     },
   };
   return { notes, mappings, videos, storage };
