@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Card, SectionTitle } from '../../components/ui';
 import { NotebookPenIcon } from '../../components/icons';
+import NoteMigrationPanel from '../../components/NoteMigrationPanel';
 import {
   canWriteNotes,
   loadBindingDir,
@@ -164,6 +165,11 @@ export default function NotesDirSection() {
           >
             {message.text}
           </p>
+        )}
+        {state === 'granted' && (
+          <div className="border-t border-line dark:border-line-dark pt-3">
+            <NoteMigrationPanel />
+          </div>
         )}
       </div>
     </Card>
