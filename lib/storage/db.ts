@@ -149,7 +149,10 @@ export type NotionSyncStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'con
 /** 本地笔记 ↔ Notion 页面树映射（PRD 6.3 / F-07） */
 export interface NotionMappingRow {
   id?: number;
+  /** 旧数字笔记 id；T16 收缩，迁移后以 noteKey 为准 */
   noteId: number;
+  /** 笔记身份（T8 迁移写入；旧行迁移前缺失） */
+  noteKey?: string;
   /** 课程页（视频标题）；首次同步前可能尚未创建 */
   coursePageId?: string;
   /** 章节页（分 P 标题）；单 P 视频无章节页，内容直接写在课程页下 */
@@ -670,7 +673,10 @@ export type ConnectorSyncStatus = 'pending' | 'syncing' | 'synced' | 'error';
 /** 本地笔记 ↔ 非 Notion 连接器外部文档映射（知识连接 v1，讨论稿 §2） */
 export interface ConnectorSyncRow {
   id?: number;
+  /** 旧数字笔记 id；T16 收缩，迁移后以 noteKey 为准 */
   noteId: number;
+  /** 笔记身份（T8 迁移写入；旧行迁移前缺失） */
+  noteKey?: string;
   /** ConnectorProfile.id */
   connectorId: string;
   /** 外部文档 id（MCP 返回的 pageId/docId，或 bridge 文件相对路径） */

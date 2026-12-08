@@ -71,6 +71,9 @@ export default function NoteMigrationPanel({
           {
             notes: db.notes,
             noteVersions: db.noteVersions,
+            chatSessions: db.chatSessions,
+            notionMappings: db.notionMappings,
+            connectorSync: db.connectorSync,
             index: db.noteIndex,
             files: createPanelFileService(),
           },

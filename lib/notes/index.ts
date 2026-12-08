@@ -7,6 +7,7 @@ export * from './contentHash';
 export * from './blocksSidecar';
 export * from './history';
 export * from './migrate';
+export * from './migrateReferences';
 export * from './fileNoteStore';
 export * from './pendingWrites';
 export * from './noteListView';
