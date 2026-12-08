@@ -11,6 +11,7 @@ export * from './migrateReferences';
 export * from './fileNoteStore';
 export * from './pendingWrites';
 export * from './noteListView';
+export * from './manualSync';
 export * from './trash';
 export { buildNoteIndexRow } from './noteIndexRow';
 export {

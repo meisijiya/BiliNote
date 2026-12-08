@@ -546,7 +546,7 @@ export async function migrateSyncMappings(
   const notionGroups = deps.notionMappings
     ? groupMappings(
         await deps.notionMappings.toArray(),
-        (row) => row.noteKey ?? keys.get(row.noteId),
+        (row) => row.noteKey ?? (row.noteId == null ? undefined : keys.get(row.noteId)),
         (_row, noteKey) => noteKey,
         report,
         'notion-mapping',
@@ -574,7 +574,7 @@ export async function migrateSyncMappings(
   const connectorGroups = deps.connectorSync
     ? groupMappings(
         await deps.connectorSync.toArray(),
-        (row) => row.noteKey ?? keys.get(row.noteId),
+        (row) => row.noteKey ?? (row.noteId == null ? undefined : keys.get(row.noteId)),
         (row, noteKey) => `${noteKey}\u0000${row.connectorId}`,
         report,
         'connector-sync',
