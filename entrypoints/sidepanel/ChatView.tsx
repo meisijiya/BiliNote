@@ -22,6 +22,7 @@ import {
   type VideoContextInfo,
 } from '../../lib/messages';
 import type { ChatTurn, ToolMode } from '../../lib/chat';
+import { makeNoteKey } from '../../lib/notes/noteKey';
 import type { NoteStyle } from '../../lib/summarize';
 
 interface Generating {
@@ -34,7 +35,8 @@ interface Generating {
 }
 
 interface WrittenToast {
-  noteId: number;
+  noteId?: number;
+  noteKey?: string;
   noteTitle: string;
   /** = 写入的 turn id（chatEntryId 与 turn.id 相同） */
   chatEntryId: string;
@@ -60,7 +62,7 @@ export default function ChatView(props: {
   /** 提问前先把笔记编辑器里未落盘的草稿保存（§5.6：避免旧草稿覆盖后台追加） */
   flushDraft: () => Promise<boolean>;
   onSeek: (seconds: number) => void;
-  onOpenNotes: (noteId?: number) => void;
+  onOpenNotes: (ref?: number | string) => void;
   /** 当前选中的笔记风格：优先作为回答上下文 */
   style: NoteStyle;
 }) {
@@ -74,6 +76,10 @@ export default function ChatView(props: {
   const [toast, setToast] = useState<WrittenToast | null>(null);
   const [error, setError] = useState('');
   const [toolNotice, setToolNotice] = useState<string | null>(null);
+  /** 笔记摘录读取失败（上下文不完整）提示 */
+  const [noteContextNotice, setNoteContextNotice] = useState<string | null>(null);
+  /** 笔记未落盘（pending 队列）提示 */
+  const [writeNotice, setWriteNotice] = useState<string | null>(null);
   const [busyTurnId, setBusyTurnId] = useState<string | null>(null);
   const portRef = useRef<Browser.runtime.Port | null>(null);
   /** generating 的同步镜像：send 双重守卫与 onDisconnect 复位用（state 闭包会过期） */
@@ -90,6 +96,10 @@ export default function ChatView(props: {
   const turns = currentTopicId
     ? (chatState?.turnsByTopic[currentTopicId] ?? [])
     : [];
+  /** 当前聊天目标的笔记身份（pending 计数按 noteKey 取） */
+  const currentNoteKey = ctx
+    ? makeNoteKey({ bvid: ctx.bvid, cid: ctx.cid, style: props.style })
+    : null;
 
   // 话题列表刷新后校正当前话题（默认最新）
   useEffect(() => {
@@ -145,6 +155,7 @@ export default function ChatView(props: {
     setGenerating(gen);
     setError('');
     setToolNotice(null);
+    setWriteNotice(null);
     setToast(null);
     setInput('');
     try {
@@ -166,6 +177,12 @@ export default function ChatView(props: {
           // C2：context-ready 携带话题身份，立即切换（不等 answer-done 后的状态刷新）
           const topicId = (e as { topicId?: string }).topicId;
           if (topicId) setCurrentTopicId(topicId);
+          // 笔记摘录读取失败：本轮上下文不完整，明确提示（不回退 Dexie 正文）
+          setNoteContextNotice(
+            e.noteContext && !e.noteContext.excerptIncluded
+              ? `上下文不完整：${e.noteContext.reason ?? '笔记摘录读取失败'}`
+              : null,
+          );
           setGenerating((g) => (g ? { ...g, stage: 'answering' } : g));
           break;
         }
@@ -195,10 +212,18 @@ export default function ChatView(props: {
           break;
         case 'note-written':
           setToast({
-            noteId: e.noteId,
+            ...(e.noteId !== undefined ? { noteId: e.noteId } : {}),
+            ...(e.noteKey !== undefined ? { noteKey: e.noteKey } : {}),
             noteTitle: e.noteTitle,
             chatEntryId: e.chatEntryId,
           });
+          setWriteNotice(null);
+          void reloadChatState();
+          break;
+        case 'note-write-pending':
+          setWriteNotice(
+            `笔记文件暂不可写：已加入待写入队列（${e.pendingCount} 条），恢复目录权限后会自动补写`,
+          );
           void reloadChatState();
           break;
         case 'note-write-failed':
@@ -329,6 +354,30 @@ export default function ChatView(props: {
             </button>
           </p>
         );
+      case 'pending': {
+        const count = chatState?.pendingNoteWriteCounts?.[currentNoteKey ?? ''] ?? 1;
+        return (
+          <p className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-amber-600 dark:text-amber-400">
+            <span>未落盘，待写入 {count} 条</span>
+            <button
+              type="button"
+              disabled={busy}
+              className="hover:text-brand-500 dark:hover:text-brand-300 transition-colors cursor-pointer disabled:opacity-40"
+              onClick={() => void turnAction('chatRerecord', turn.id)}
+            >
+              立即补写
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              className="hover:text-brand-500 dark:hover:text-brand-300 transition-colors cursor-pointer disabled:opacity-40"
+              onClick={() => void turnAction('chatSkip', turn.id)}
+            >
+              不记录此回答
+            </button>
+          </p>
+        );
+      }
       case 'undone':
       case 'skipped':
         return (
@@ -417,6 +466,12 @@ export default function ChatView(props: {
         <p className="flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
           <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
           <span>未完成完整分析，回答基于局部课程上下文（当前时间窗口字幕）。</span>
+        </p>
+      )}
+      {noteContextNotice && (
+        <p className="flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+          <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+          <span>{noteContextNotice}</span>
         </p>
       )}
 
@@ -516,6 +571,14 @@ export default function ChatView(props: {
           </button>
         </div>
       )}
+      {/* 笔记未落盘提示（pending 队列） */}
+      {writeNotice && (
+        <p className="flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+          <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+          <span>{writeNotice}</span>
+        </p>
+      )}
+
       {/* 联网降级提示（tool-failed：保留随后的课程内回答） */}
       {toolNotice && (
         <p className="flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
@@ -537,7 +600,7 @@ export default function ChatView(props: {
             className="hover:text-brand-500 dark:hover:text-brand-300 transition-colors cursor-pointer"
             onClick={() => {
               setToast(null);
-              props.onOpenNotes(toast.noteId);
+              props.onOpenNotes(toast.noteKey ?? toast.noteId);
             }}
           >
             查看

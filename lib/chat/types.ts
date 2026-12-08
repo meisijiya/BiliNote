@@ -1,4 +1,5 @@
 /** AI Chat（在线答疑）领域类型与持久化实体，见讨论稿 §5 / §7.1 */
+import type { NoteStyle } from '../summarize/style';
 
 /** 工具模式（讨论稿 §5.4）：联网使用当前配置模型的原生 websearch 能力，不支持时按模式降级或报错 */
 export type ToolMode = 'course' | 'auto' | 'force';
@@ -65,6 +66,10 @@ export interface ChatTurn {
   noteWriteStatus: NoteWriteStatus;
   /** 写入笔记时使用的 chatEntryId（= turn.id） */
   noteEntryId?: string;
+  /** 本轮目标笔记的 noteKey（bvid-cid-style）；文件化后写笔记/撤销/补写都用它定位 */
+  noteKey?: string;
+  /** 本轮使用的笔记风格（撤销/重新记录时重建 noteKey） */
+  noteStyle?: NoteStyle;
   error?: string;
   createdAt: number;
 }

@@ -60,6 +60,10 @@ import {
   type NoteRef,
 } from '../../lib/notes';
 import {
+  countPendingNoteWritesByNoteKey,
+  type PendingNoteWriteCounts,
+} from '../../lib/notes/pendingWrites';
+import {
   ANALYZE_PORT,
   type AnalyzePortEvent,
   type ChatStatePayload,
@@ -111,6 +115,14 @@ function completenessBadge(c: Completeness): { text: string; tone: BadgeTone } {
     default:
       return { text: '无字幕', tone: 'danger' };
   }
+}
+
+/** 一组笔记的待写入总数（聊天因权限缺失尚未落盘的问答） */
+function pendingCountOfNotes(
+  notes: { noteKey: string }[],
+  counts: PendingNoteWriteCounts,
+): number {
+  return notes.reduce((sum, note) => sum + (counts[note.noteKey] ?? 0), 0);
 }
 
 interface ProgressState {
@@ -246,6 +258,8 @@ export default function App() {
 
   // ---- 笔记（F-05）----
   const [notes, setNotes] = useState<NoteRecord[]>([]);
+  /** noteKey → 待补写数量（聊天回答因权限缺失暂未落盘） */
+  const [pendingWriteCounts, setPendingWriteCounts] = useState<PendingNoteWriteCounts>({});
   const [noteAccess, setNoteAccess] = useState<NoteAccess | null>(null);
   const [activeNoteKey, setActiveNoteKey] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -256,6 +270,15 @@ export default function App() {
   const [syncBusy, setSyncBusy] = useState(false);
   /** 笔记区内联提示（身份守卫拦截 / CAS 冲突刷新 / 写盘失败） */
   const [noteNotice, setNoteNotice] = useState('');
+  /**
+   * 保存冲突：文件在手写者读取后被外部改过。草稿原样保留，等用户选择
+   * 「重新加载文件」（默认，文件赢）或「用我的版本覆盖」（旧文件进 .history/）。
+   */
+  const [noteConflict, setNoteConflict] = useState<{ latest?: NoteRecord } | null>(
+    null,
+  );
+  /** 打开笔记时发现索引落后于文件（外部改过）：提示可重新加载 */
+  const [indexStale, setIndexStale] = useState(false);
   /** 存笔记成功后的轻提示（含「查看笔记」入口） */
   const [saveToast, setSaveToast] = useState<{
     text: string;
@@ -320,6 +343,8 @@ export default function App() {
   savedDraftRef.current = savedDraft;
   const activeNoteKeyRef = useRef(activeNoteKey);
   activeNoteKeyRef.current = activeNoteKey;
+  const noteConflictRef = useRef(noteConflict);
+  noteConflictRef.current = noteConflict;
   const noteAccessRef = useRef(noteAccess);
   noteAccessRef.current = noteAccess;
   /** 当前加载笔记的修订号（CAS），加载/保存成功/冲突刷新时同步 */
@@ -693,6 +718,7 @@ export default function App() {
       setNoteAccess(access);
       const rows = await noteStore.list({ bvid });
       setNotes(rows);
+      void countPendingNoteWritesByNoteKey().then(setPendingWriteCounts).catch(() => {});
       return rows;
     } catch {
       /* 目录/IndexedDB 未就绪 */
@@ -709,6 +735,7 @@ export default function App() {
       setNoteAccess(await resolveNoteAccess());
       const rows = await noteStore.list();
       setAllNotes(rows);
+      void countPendingNoteWritesByNoteKey().then(setPendingWriteCounts).catch(() => {});
       return rows;
     } catch {
       setAllNotes([]);
@@ -743,6 +770,8 @@ export default function App() {
     const content = draftRef.current;
     if (!key || content === savedDraftRef.current) return true;
     if (noteAccessRef.current && !noteAccessRef.current.canWrite) return false;
+    // 冲突未决时不自动重试：等用户选择重新加载或覆盖（本次未落盘）
+    if (noteConflictRef.current) return false;
     setSaving(true);
     try {
       const rev = noteRevRef.current;
@@ -758,6 +787,7 @@ export default function App() {
       noteRevRef.current = saved.rev;
       noteHashRef.current = saved.contentHash;
       setSavedDraft(content);
+      setIndexStale(false);
       void browser.runtime
         .sendMessage({
           type: 'noteSaved',
@@ -768,18 +798,18 @@ export default function App() {
       void refreshSyncInfo(saved.noteKey);
       return true;
     } catch (e) {
-      const latest = conflictOf(e);
-      if (latest) {
-        // 期间有外部编辑 / 问答追加：以最新内容为准刷新编辑器（§9.13）
+      if (e instanceof NoteFileConflictError) {
+        // 文件赢：保留用户草稿，等用户在冲突面板选择「重新加载 / 用我的版本覆盖」
+        setNoteConflict(e.latest !== undefined ? { latest: e.latest } : {});
+        setNoteNotice('');
+      } else if (e instanceof NoteConflictError) {
+        // 问答追加等 Dexie 冲突：以最新内容为准刷新编辑器（§9.13）
+        const latest = e.latest;
         noteRevRef.current = latest.rev;
         noteHashRef.current = latest.contentHash;
         setDraft(latest.contentMd);
         setSavedDraft(latest.contentMd);
-        setNoteNotice(
-          e instanceof NoteFileConflictError
-            ? '笔记文件被外部修改，已重新加载最新内容'
-            : '检测到新问答记录，笔记已刷新',
-        );
+        setNoteNotice('检测到新问答记录，笔记已刷新');
         void refreshSyncInfo(latest.noteKey);
       } else {
         const message = e instanceof Error ? e.message : String(e);
@@ -793,6 +823,85 @@ export default function App() {
   }, [refreshSyncInfo]);
 
   useEffect(() => () => void flushDraft(), [flushDraft]);
+
+  /**
+   * 冲突默认动作：重新加载文件（文件赢）。丢弃本地草稿，并以文件为准同步索引；
+   * 打开时发现索引落后也走这里。
+   */
+  const reloadFromFile = async (
+    notice = '已重新加载文件最新版本',
+  ): Promise<void> => {
+    const key = activeNoteKeyRef.current;
+    if (!key) return;
+    try {
+      const note =
+        (await noteStore.reload(key)) ?? (await noteStore.get(key));
+      if (!note) {
+        setNoteConflict(null);
+        setIndexStale(false);
+        setNoteNotice('笔记文件已不存在（可能被外部删除），无法重新加载');
+        return;
+      }
+      noteRevRef.current = note.rev;
+      noteHashRef.current = note.contentHash;
+      setDraft(note.contentMd);
+      setSavedDraft(note.contentMd);
+      setNoteConflict(null);
+      setIndexStale(false);
+      setNoteNotice(notice);
+      if (ctxRef.current) void loadNotes(ctxRef.current.bvid);
+    } catch (e) {
+      setNoteNotice(`重新加载笔记失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  /**
+   * 冲突非默认动作：用我的版本覆盖。文件服务会在提交前把被替换的外部版本
+   * 写入 `.history/`，所以覆盖不会丢对方内容。
+   */
+  const overwriteWithDraft = async (): Promise<void> => {
+    const key = activeNoteKeyRef.current;
+    if (!key) return;
+    const content = draftRef.current;
+    const latest = noteConflict?.latest;
+    setSaving(true);
+    try {
+      const saved = await noteStore.save(
+        key,
+        { contentMd: content },
+        {
+          ...(latest !== undefined
+            ? {
+                expectedRev: latest.rev,
+                ...(latest.contentHash !== undefined
+                  ? { expectedContentHash: latest.contentHash }
+                  : {}),
+              }
+            : {}),
+          force: true,
+        },
+      );
+      noteRevRef.current = saved.rev;
+      noteHashRef.current = saved.contentHash;
+      setSavedDraft(content);
+      setNoteConflict(null);
+      setIndexStale(false);
+      setNoteNotice('已用你的版本覆盖；被替换的文件已存入 .history/');
+      if (ctxRef.current) void loadNotes(ctxRef.current.bvid);
+      void browser.runtime
+        .sendMessage({
+          type: 'noteSaved',
+          noteKey: saved.noteKey,
+          ...(saved.id !== undefined ? { noteId: saved.id } : {}),
+        })
+        .catch(() => {});
+      void refreshSyncInfo(saved.noteKey);
+    } catch (e) {
+      setNoteNotice(`覆盖保存失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   // ---- 四 Tab + AI Chat 状态 ----
   const [activeTab, setActiveTab] = useState<TabKey>('course');
@@ -857,7 +966,22 @@ export default function App() {
   // Chat 写笔记广播：笔记未在编辑时跟随刷新；正在编辑则草稿优先（§9.13 并发两份都保留）
   useEffect(() => {
     const listener = (msg: unknown) => {
-      const m = msg as { type?: string; noteId?: number; noteKey?: string };
+      const m = msg as {
+        type?: string;
+        noteId?: number;
+        noteKey?: string;
+        message?: string;
+      };
+      if (m?.type === 'notePendingDiscarded') {
+        // pending 队列里对应的聊天轮次已删除：明确告知，不静默丢弃
+        setSaveToast({
+          text: m.message ?? '有聊天问答已删除，待写入笔记的内容已丢弃',
+          tone: 'error',
+        });
+        if (saveToastTimer.current) clearTimeout(saveToastTimer.current);
+        saveToastTimer.current = setTimeout(() => setSaveToast(null), 3500);
+        return;
+      }
       if (m?.type !== 'noteChanged') return;
       const c = ctxRef.current;
       if (c) void loadNotes(c.bvid);
@@ -874,6 +998,7 @@ export default function App() {
         noteHashRef.current = note.contentHash;
         setDraft(note.contentMd);
         setSavedDraft(note.contentMd);
+        setIndexStale(note.indexStale === true);
       });
     };
     browser.runtime.onMessage.addListener(listener);
@@ -885,6 +1010,10 @@ export default function App() {
     async (ref?: NoteRef) => {
       await flushDraft();
       setActiveTab('notes');
+      if (noteConflictRef.current) {
+        setNoteNotice('当前笔记存在文件冲突：请先选择「重新加载文件」或「用我的版本覆盖」');
+        return;
+      }
       if (ref === undefined) return;
       const c = ctxRef.current;
       const rows = c ? await loadNotes(c.bvid) : await loadAllNotes();
@@ -901,6 +1030,9 @@ export default function App() {
       setPreview(true);
       setSyncInfo(null);
       setNoteNotice('');
+      setNoteConflict(null);
+      // 文件 rev/hash 与索引不一致（外部改过）：提示可重新加载，由用户决定何时接受
+      setIndexStale(note.indexStale === true);
       void refreshSyncInfo(note.noteKey);
     },
     [flushDraft, loadNotes, loadAllNotes, refreshSyncInfo],
@@ -930,6 +1062,8 @@ export default function App() {
       setSavedDraft('');
       setSyncInfo(null);
       setNoteNotice('');
+      setNoteConflict(null);
+      setIndexStale(false);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在 bvid 变化时触发
   }, [ctx?.bvid, flushDraft]);
@@ -943,6 +1077,10 @@ export default function App() {
 
   const selectNote = async (note: NoteRecord) => {
     if (note.noteKey === activeNoteKey) return;
+    if (noteConflictRef.current) {
+      setNoteNotice('当前笔记存在文件冲突：请先选择「重新加载文件」或「用我的版本覆盖」');
+      return;
+    }
     await flushDraft();
     // 折叠/切换期间后台可能追加了问答：以库里最新内容为准，列表行可能是旧快照
     const fresh = await noteStore.get(note.noteKey);
@@ -956,6 +1094,8 @@ export default function App() {
     setPreview(true);
     setSyncInfo(null);
     setNoteNotice('');
+    setNoteConflict(null);
+    setIndexStale(src.indexStale === true);
   };
 
   /** 卡片/分P/风格 chip → 打开该笔记的全页详情（数据源里没有时交给 noteStore.get） */
@@ -1100,6 +1240,8 @@ export default function App() {
     setSavedDraft(finalMd);
     setPreview(true);
     setSyncInfo(null);
+    setNoteConflict(null);
+    setIndexStale(false);
     if (noteKey !== undefined) {
       void browser.runtime
         .sendMessage({
@@ -1145,12 +1287,18 @@ export default function App() {
 
   /** 全页详情返回列表：先落盘，再按当前上下文刷新卡片数据 */
   const closeNoteDetail = () => {
+    if (noteConflictRef.current) {
+      setNoteNotice('当前笔记存在文件冲突：请先选择「重新加载文件」或「用我的版本覆盖」');
+      return;
+    }
     void (async () => {
       await flushDraft();
       if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
       else await loadAllNotes();
       setActiveNoteKey(null);
       setPreview(true);
+      setNoteConflict(null);
+      setIndexStale(false);
     })();
   };
 
@@ -1263,6 +1411,8 @@ export default function App() {
       setSavedDraft('');
       setSyncInfo(null);
       setNoteNotice('');
+      setNoteConflict(null);
+      setIndexStale(false);
     }
     if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
     else await loadAllNotes();
@@ -1900,6 +2050,51 @@ export default function App() {
                 </p>
               )}
 
+              {noteConflict && (
+                <div className="mt-2 space-y-2 rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+                  <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+                    <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+                    <span>
+                      笔记文件已被外部修改，当前草稿尚未保存。重新加载会以文件为准、
+                      丢弃未保存的修改；覆盖会把外部版本存入 .history/。
+                    </span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={saving}
+                      onClick={() => void reloadFromFile()}
+                    >
+                      重新加载文件
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={saving || !canWriteNotes}
+                      onClick={() => void overwriteWithDraft()}
+                    >
+                      {saving ? '覆盖中…' : '用我的版本覆盖'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {indexStale && !noteConflict && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 rounded-[10px] bg-surface-2 dark:bg-surface-2-dark px-3 py-2 text-xs text-ink-2 dark:text-ink-2-dark">
+                  <span className="flex-1">
+                    文件已被外部修改，索引仍是旧版本。可重新加载以同步。
+                  </span>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    onClick={() => void reloadFromFile('已重新加载并同步索引')}
+                  >
+                    重新加载
+                  </Button>
+                </div>
+              )}
+
               {noteAccess && noteAccess.mode !== 'file' && (
                 <p className="mt-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
                   {noteAccess.mode === 'dexie-preview'
@@ -2034,6 +2229,11 @@ export default function App() {
                       ? '编辑中…（停止输入 1 秒后自动保存）'
                       : '已自动保存'}
               </p>
+              {(pendingWriteCounts[activeNote.noteKey] ?? 0) > 0 && (
+                <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                  有 {pendingWriteCounts[activeNote.noteKey]} 条聊天问答未落盘，恢复目录权限后会自动补写
+                </p>
+              )}
             </Card>
           ) : (
             /* 卡片列表：按视频聚合；标题搜索固定在笔记页顶部 */
@@ -2147,6 +2347,9 @@ export default function App() {
                         </span>
                         <span className="mt-0.5 block text-[11px] text-ink-3 dark:text-ink-3-dark tnum">
                           最近更新 {new Date(card.updatedAt).toLocaleString('zh-CN')}
+                          {pendingCountOfNotes(card.notes, pendingWriteCounts) > 0
+                            ? ` · 待写入 ${pendingCountOfNotes(card.notes, pendingWriteCounts)} 条`
+                            : ''}
                         </span>
                       </span>
                     </button>
