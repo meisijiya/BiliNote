@@ -418,7 +418,7 @@ function forceWebSearchUnsupportedMessage(profile: ModelProfile): string {
   return `当前配置的模型（${profile.name}/${profile.defaultModel}）不支持联网搜索，无法启用强制联网。可换用支持联网的模型（如 Kimi），或改用「仅课程」/「自动拓展」。`;
 }
 
-/** Chat ask 全流程（§6 状态链：准备上下文 → 流式回答 → 保存 Turn → 写笔记 → 触发同步） */
+/** Chat ask 全流程（§6 状态链：准备上下文 → 流式回答 → 保存 Turn → 写笔记文件，权限缺失则入 pending） */
 async function handleChatAsk(
   port: Browser.runtime.Port,
   msg: Extract<ChatPortMsg, { type: 'ask' }>,
