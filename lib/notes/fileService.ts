@@ -141,6 +141,19 @@ function errorText(error: unknown): string {
 }
 
 /** 把 FSA 异常翻译成带可读信息的 FileServiceError */
+/** Windows 上文件被其他程序（编辑器/预览器）占用时的常见错误名 */
+function fileLockedHint(error: unknown): string {
+  const name = error instanceof Error ? error.name : '';
+  if (
+    name === 'NoModificationAllowedError' ||
+    name === 'NotReadableError' ||
+    name === 'InvalidStateError'
+  ) {
+    return '；文件可能已在其他程序（编辑器/预览器）中打开，请关闭后重试';
+  }
+  return '';
+}
+
 function mapFsError(error: unknown, action: string, path: string): FileServiceError {
   if (error instanceof FileServiceError) return error;
   const name = error instanceof Error ? error.name : '';
@@ -153,7 +166,10 @@ function mapFsError(error: unknown, action: string, path: string): FileServiceEr
       `${action}失败：没有笔记目录的读写权限，请重新授权目录`,
     );
   }
-  return new FileServiceError('io', `${action}失败：${errorText(error)}`);
+  return new FileServiceError(
+    'io',
+    `${action}失败：${errorText(error)}${fileLockedHint(error)}`,
+  );
 }
 
 /** 文件读写所需的最小 FSA 表面（真实 FileSystemHandle 结构兼容） */
@@ -412,7 +428,7 @@ export async function writeTextAt(
     }
     throw new FileServiceError(
       'io',
-      `写入笔记文件失败，改动未提交：${label}（${errorText(error)}）`,
+      `写入笔记文件失败，改动未提交：${label}（${errorText(error)}${fileLockedHint(error)}）`,
     );
   }
 }
