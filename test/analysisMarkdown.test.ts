@@ -206,7 +206,10 @@ describe('analysisToMarkdown 可视化块导出安全', () => {
     const legacy = '# 笔记\n\n- **结论**：记住这一点\n';
     const out = syncMarkdown(legacy, blocks);
     expect(out.match(/记住这一点/g)).toHaveLength(1);
-    expect(out).not.toContain('## 可视化块');
+    // 外部同步仍按 ADR 0002 的形态：内联块被剥掉，统一在文末补一次块区块
+    expect(out).toContain('## 可视化块');
+    expect(out.indexOf('# 笔记')).toBeLessThan(out.indexOf('## 可视化块'));
+    expect(out.indexOf('记住这一点')).toBeGreaterThan(out.indexOf('## 可视化块'));
   });
 
   it('同步新笔记时追加一份块序列化内容', () => {

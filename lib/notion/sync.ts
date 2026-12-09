@@ -184,7 +184,7 @@ export async function syncNoteToNotion(
     for (const child of children) {
       await client.archiveBlock(child.id);
     }
-    // 正文不含可视化块（ADR 0002）；同步时再补上，避免笔记页重复渲染
+    // 笔记正文可能内嵌可视化块：同步前剥离，再在文末补一次（ADR 0002 修订）
     const blocks = markdownToNotionBlocks(syncMarkdown(note.contentMd, note.blocks));
     await client.appendBlocks(targetPageId, blocks);
 

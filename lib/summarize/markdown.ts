@@ -94,8 +94,8 @@ function extensionSection(title: string, items: ExtensionItem[]): string[] {
 }
 
 /**
- * 可视化块单独转 Markdown：正文（contentMd）只放文字，块留在 NoteRow.blocks
- * （ADR 0002）。外部同步时由 sync 层把这段追加到 contentMd 之后。
+ * 可视化块单独转 Markdown：外部同步在文末追加这一段；
+ * 笔记文件本身把块写进所属分段（见 analysisToMarkdown / splitContentByBlocks）。
  */
 export function blocksToMarkdown(blocks: VisualBlock[]): string {
   if (blocks.length === 0) return '';
@@ -188,14 +188,16 @@ export function stripBlocksFromContent(contentMd: string, blocks: VisualBlock[])
 }
 
 /**
- * 外部同步用的正文：旧笔记的 contentMd 已内联块，先剥掉再决定是否补块；
- * 新笔记没有内联块，追加一次 blocksToMarkdown。两条路径都只写一份块。
+ * 外部同步用的正文：先剥离正文里的内联块，再在文末追加一次 blocksToMarkdown。
+ *
+ * 笔记文件把块穿插在所属分段里（本地阅读用），但连接器（Notion 等）只认
+ * Markdown 且不该混入重复块，所以同步输入始终是「纯正文 + 文末块区块」，
+ * 与 ADR 0002 的外部同步形态保持一致。
  */
 export function syncMarkdown(contentMd: string, blocks?: VisualBlock[]): string {
   if (!blocks?.length) return contentMd;
-  // 旧笔记正文已内联块：原样同步，避免再追加一份；新笔记才补块
-  const stripped = stripBlocksFromContent(contentMd, blocks);
-  return stripped === contentMd ? contentMd + blocksToMarkdown(blocks) : contentMd;
+  const stripped = stripBlocksFromContent(contentMd, blocks).replace(/\s+$/, '');
+  return `${stripped}\n\n${blocksToMarkdown(blocks)}`;
 }
 
 export function analysisToMarkdown(result: AnalysisResult, meta?: NoteMeta): string {
