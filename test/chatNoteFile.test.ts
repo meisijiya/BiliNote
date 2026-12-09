@@ -9,7 +9,7 @@ import {
   removeChatTurn,
 } from '../lib/chat/chatNoteFile';
 import type { ChatTurn } from '../lib/chat/types';
-import { db } from '../lib/storage/db';
+import { db, type NoteIndexRow } from '../lib/storage/db';
 import { FileServiceError, createFileService, type FileService } from '../lib/notes/fileService';
 import { createFileNoteStore } from '../lib/notes/fileNoteStore';
 import type { NoteStore } from '../lib/notes/types';
@@ -134,6 +134,40 @@ describe('聊天回答追加到笔记文件', () => {
     expect(file.content).toContain('什么是进程？');
     expect(file.content).toContain('进程是资源分配的基本单位。');
     expect(file.content).toContain('## 学习问答');
+  });
+
+  it('索引有行但文件已被外部删除时，清掉陈旧索引并重建文件', async () => {
+    const stale: NoteIndexRow = {
+      noteKey: NOTE_KEY,
+      bvid: TARGET.bvid,
+      cid: TARGET.cid,
+      style: TARGET.style,
+      title: '外部删除前的标题',
+      template: 'blank',
+      source: 'manual',
+      createdAt: 1,
+      updatedAt: 1,
+      rev: 1,
+      contentHash: 'stale-hash',
+      path: ['外部删除前 [BV1chat]', '旧文件 [standard].md'],
+      hasBlocks: false,
+      indexedAt: 1,
+    };
+    await db.noteIndex.put(stale);
+
+    const note = await appendChatTurn(store, {
+      turn: turnOf(),
+      noteKey: NOTE_KEY,
+      createInput: createInput(),
+    });
+
+    expect(note.noteKey).toBe(NOTE_KEY);
+    expect(note.contentMd).toContain('进程是资源分配的基本单位。');
+    expect(noteFile().content).toContain('什么是进程？');
+    expect((await db.noteIndex.get(NOTE_KEY))?.path).toEqual([
+      '操作系统课程 [BV1chat]',
+      'P1 导论 [standard].md',
+    ]);
   });
 
   it('同一 chatEntryId 重复追加原地替换，不产生重复问答块', async () => {

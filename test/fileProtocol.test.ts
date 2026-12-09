@@ -221,6 +221,112 @@ describe('saveNoteFile 复合操作', () => {
   });
 });
 
+describe('跨 runtime JSON 序列化后的请求', () => {
+  /** 模拟 runtime.sendMessage 的 JSON 往返（fake 目录测试本身绕过了这层） */
+  function roundTrip<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T;
+  }
+
+  const meta: Partial<NoteFrontmatterMeta> = {
+    noteKey: 'BV1r-200-standard',
+    bvid: 'BV1r',
+    cid: 200,
+    style: 'standard',
+    title: '序列化往返',
+    template: 'study',
+    source: 'ai',
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  it('调用方真实使用的请求往返后仍被正常处理', async () => {
+    const service = testService();
+
+    const read = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: roundTrip({ op: 'readText', path: 'note.md' }),
+    });
+    expect(read).toEqual({ ok: true, data: '# 标题' });
+
+    // 扫描目录：必须用可序列化的深度，往返后不能变成 null
+    const list = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: roundTrip({ op: 'list', depth: Number.MAX_SAFE_INTEGER }),
+    });
+    expect(list).toEqual({
+      ok: true,
+      data: [{ path: ['note.md'], kind: 'file' }],
+    });
+
+    const save = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: roundTrip({
+        op: 'saveNoteFile',
+        path: 'course/serialized.md',
+        content: '# 往返正文',
+        meta,
+        blocks: [{ type: 'callout', body: '往返块' }],
+        expectedRev: 0,
+      }),
+    });
+    expect(save).toMatchObject({ ok: true });
+
+    const trash = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: roundTrip({
+        op: 'trashNote',
+        path: 'course/serialized.md',
+        noteKey: 'BV1r-200-standard',
+        deletedAt: 2_000,
+      }),
+    });
+    expect(trash).toMatchObject({ ok: true });
+  });
+
+  it('depth 为 Infinity / NaN 时直接拒绝，JSON 往返（变成 null）后同样拒绝', async () => {
+    const service = testService();
+
+    const directInfinity = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'list', depth: Infinity },
+    });
+    expect(directInfinity).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+
+    const directNaN = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'list', depth: Number.NaN },
+    });
+    expect(directNaN).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+
+    const roundTrippedInfinity = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: roundTrip({ op: 'list', depth: Infinity }),
+    });
+    expect(roundTrippedInfinity).toMatchObject({
+      ok: false,
+      error: { code: 'invalid-request' },
+    });
+
+    const roundTrippedNaN = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: roundTrip({ op: 'list', depth: Number.NaN }),
+    });
+    expect(roundTrippedNaN).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+
+    const fractional = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'list', depth: 1.5 },
+    });
+    expect(fractional).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+
+    const negative = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: { op: 'list', depth: -1 },
+    });
+    expect(negative).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+  });
+});
+
 describe('回收站消息', () => {
   it('trashNote / listTrash / restoreTrash / purgeTrash 走同一消息通道', async () => {
     const dir = fakeDirectoryHandle({ files: { 'note.md': '# 标题' } });

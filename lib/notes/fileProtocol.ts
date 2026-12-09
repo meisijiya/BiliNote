@@ -263,7 +263,15 @@ async function executeRequest(
       const path = optionalFilePath('path' in raw ? raw.path : undefined);
       let depth: number | undefined;
       if ('depth' in raw && raw.depth !== undefined) {
-        if (typeof raw.depth !== 'number') throw invalidRequest('list 的 depth 必须是数字');
+        // 跨 runtime 消息会经过 JSON 序列化：Infinity/NaN 往返后变成 null，
+        // 即使不经过序列化也必须拒绝，避免非法深度流到文件服务。
+        if (
+          typeof raw.depth !== 'number' ||
+          !Number.isInteger(raw.depth) ||
+          raw.depth < 0
+        ) {
+          throw invalidRequest('list 的 depth 必须是非负整数');
+        }
         depth = raw.depth;
       }
       return service.listDirectory(path ?? '', depth === undefined ? {} : { depth });

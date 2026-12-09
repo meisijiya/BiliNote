@@ -125,7 +125,9 @@ export async function scanNotesDirectory(
   options: NoteScanOptions = {},
 ): Promise<NoteScanResult> {
   const entries: FileEntry[] = await deps.files.listDirectory('', {
-    depth: Infinity,
+    // 必须可 JSON 序列化：offscreen 消息通道会把 Infinity 转成 null，
+    // 接收端拒绝非有限深度后整个扫描会失败。最大安全整数等价于「无限递归」。
+    depth: Number.MAX_SAFE_INTEGER,
   });
   const files = entries.filter((entry) => entry.kind === 'file');
   const presentPaths = new Set(files.map((entry) => entry.path.join('/')));
