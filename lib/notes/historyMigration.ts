@@ -85,9 +85,10 @@ export async function normalizeHistoryDirectories(
   let rootEntries;
   try {
     rootEntries = await files.listDirectory([HISTORY_DIR], { depth: 1 });
-  } catch (error) {
-    if (isNotFound(error)) return report;
-    throw error;
+  } catch {
+    // 历史整理是尽力而为：目录不存在（首次使用）或暂时不可读都跳过。
+    // 真正的权限/目录问题由紧随其后的扫描统一报错，避免这里挡住笔记页。
+    return report;
   }
 
   const groups = new Map<string, string[]>();
