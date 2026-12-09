@@ -4,7 +4,7 @@
  * 只负责呈现与笔记页内的纯 UI 状态（搜索、回收站面板、封面加载失败）；
  * 笔记读写、草稿落盘、目录重绑与同步由 App 接线并通过 props 注入。
  */
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import MarkdownPreview from '../../components/MarkdownPreview';
 import NoteExternalIssues, { externalIssueKey } from '../../components/NoteExternalIssues';
 import NoteMigrationPanel from '../../components/NoteMigrationPanel';
@@ -378,6 +378,8 @@ export default function NotesView(props: NotesViewProps) {
   const [historyBusy, setHistoryBusy] = useState<string | null>(null);
   /** 用户已关闭的外部变化提示（跨会话持久化；null = 尚未读完存储） */
   const [dismissedIssues, setDismissedIssues] = useState<ReadonlySet<string> | null>(null);
+  /** 当前分P胶囊：切换后滚到可见区域（分P多时靠横向滑动） */
+  const activeChipRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -398,6 +400,9 @@ export default function NotesView(props: NotesViewProps) {
 
   const noteSource = ctx ? notes : allNotes;
   const activeNote = noteSource?.find((n) => n.noteKey === activeNoteKey);
+  useEffect(() => {
+    activeChipRef.current?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, [activeNote?.cid]);
   const activeExternalIssue = activeNote
     ? externalIssues.find((issue) => issue.noteKey === activeNote.noteKey)
     : undefined;
@@ -773,7 +778,14 @@ export default function NotesView(props: NotesViewProps) {
           )}
 
           {activeCard && activeCard.parts.length > 1 && (
-            <div className="mt-2 flex flex-wrap gap-1.5">
+            <div
+              className="mt-2 flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              onWheel={(e) => {
+                // 侧栏没有横向滚动条：滚轮/触控板上下滚时转成左右滑
+                if (e.deltaY === 0) return;
+                e.currentTarget.scrollLeft += e.deltaY;
+              }}
+            >
               {activeCard.parts.map((part, index) => {
                 // 真实 P 号来自视频分P列表（cid 映射）；拿不到时才退回顺序号
                 const pageIndex = props.ctx?.pages.findIndex((page) => page.cid === part.cid) ?? -1;
@@ -786,7 +798,12 @@ export default function NotesView(props: NotesViewProps) {
                       part.partTitle ? ` · ${part.partTitle}` : ''
                     }`}
                     onClick={() => props.onOpenNote(noteForPart(activeCard, part.cid)?.noteKey)}
-                    className={chipClass(activeNote.cid === part.cid)}
+                    ref={(el) => {
+                      if (activeNote.cid === part.cid) {
+                        activeChipRef.current = el;
+                      }
+                    }}
+                    className={`shrink-0 ${chipClass(activeNote.cid === part.cid)}`}
                   >
                     <span className="block max-w-[9.5rem] truncate">
                       P{pNumber}
