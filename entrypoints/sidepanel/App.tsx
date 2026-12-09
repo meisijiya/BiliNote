@@ -1523,7 +1523,7 @@ export default function App() {
             noteRev = created.rev;
             setNoteNotice('目标文件名已被其他文件占用，已用新文件名保存');
           } catch (e2) {
-            const message = `保存笔记失败：${errorUserMessage(e2)}`;
+            const message = `保存笔记失败：${errorUserMessage(e2)}；若该文件已在其他编辑器打开，请关闭后重试`;
             setNoteNotice(message);
             setSaveToast({ text: message, tone: 'error' });
             await loadNotes(c.bvid);

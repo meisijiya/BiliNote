@@ -210,6 +210,14 @@ describe('写入失败不留下半写文件', () => {
     await expect(service.writeText('note.md', '新正文')).rejects.toMatchObject({ code: 'io' });
     expect(file.content).toBe('旧正文');
 
+    file.writeError = Object.assign(new Error('资源被占用'), {
+      name: 'NoModificationAllowedError',
+    });
+    const locked = await service.writeText('note.md', '新正文').catch((e) => e);
+    expect(locked).toMatchObject({ code: 'io' });
+    expect((locked as Error).message).toContain('其他程序');
+    expect(file.content).toBe('旧正文');
+
     file.writeError = undefined;
     file.closeError = new Error('提交失败');
     await expect(service.writeText('note.md', '新正文')).rejects.toMatchObject({ code: 'io' });
