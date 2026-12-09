@@ -50,7 +50,10 @@ import {
 } from '../../lib/notes';
 import {
   canWriteNotes as canWriteNotesDirectory,
+  loadBindingDir,
   pickBindingDirectory,
+  reauthorizeBinding,
+  requestBindingPermission,
   resolveBindingState,
   saveBindingDir,
   type BindingStatus,
@@ -742,6 +745,23 @@ export default function App() {
       }
 
       await saveBindingDir(handle);
+      // 句柄落库后 Chrome 可能把读写权限降回 prompt（只能读、不能写）。
+      // 必须对「已保存的句柄」重新申请一次写权限，否则扫描能读、保存却一直
+      // 按 index-only 失败，界面还会误报绑定成功。
+      const storedHandle = (await loadBindingDir())?.handle ?? handle;
+      let saved = await resolveBindingState(storedHandle);
+      if (!canWriteNotesDirectory(saved.state)) {
+        saved = await requestBindingPermission(storedHandle);
+      }
+      if (!canWriteNotesDirectory(saved.state)) {
+        setRebindMessage({
+          kind: 'err',
+          text: `已选择「${handle.name}」，但没有拿到写权限：${bindingStateMessage(saved)}`,
+        });
+        setNoteAccess(await resolveNoteAccess());
+        return;
+      }
+
       const result = await rescanNotesDirectory({
         onProgress: ({ done, total }) => setRebindProgress({ done, total }),
       });
@@ -756,6 +776,7 @@ export default function App() {
         parts.push(`忽略 ${result.scan.skipped} 个非笔记文件`);
       }
       setRebindMessage({ kind: 'ok', text: `${parts.join('；')}。` });
+      setNoteNotice('');
 
       setNoteAccess(await resolveNoteAccess());
       // 新目录可能带进来重复 noteKey / blocks 过期：扫描后同样标出来
@@ -768,6 +789,47 @@ export default function App() {
       setRebindMessage({
         kind: 'err',
         text: `扫描笔记目录失败：${(e as Error).message}`,
+      });
+    } finally {
+      setRebindBusy(false);
+      setRebindProgress(null);
+    }
+  }, [rebindBusy, refreshExternalState, reloadNoteList]);
+
+  /**
+   * 已绑定但权限降回 prompt 时的重新授权：对已保存的句柄申请写权限，
+   * 不必重新选目录。授权成功后再扫描一次，索引与「已落盘」状态才可信。
+   */
+  const onReauthorizeNotesDirectory = useCallback(async () => {
+    if (rebindBusy) return;
+    setRebindBusy(true);
+    setRebindMessage(null);
+    setRebindProgress(null);
+    try {
+      const status = await reauthorizeBinding();
+      if (!canWriteNotesDirectory(status.state)) {
+        setRebindMessage({ kind: 'err', text: bindingStateMessage(status) });
+        setNoteAccess(await resolveNoteAccess());
+        return;
+      }
+      const result = await rescanNotesDirectory({
+        onProgress: ({ done, total }) => setRebindProgress({ done, total }),
+      });
+      setRebindMessage({
+        kind: 'ok',
+        text: `已重新授权「${status.directoryName ?? '笔记目录'}」并恢复 ${result.indexed} 篇笔记。`,
+      });
+      setNoteNotice('');
+      setNoteAccess(await resolveNoteAccess());
+      await refreshExternalState();
+      await reloadNoteList();
+      void browser.runtime
+        .sendMessage({ type: 'flushPendingNoteWrites' })
+        .catch(() => {});
+    } catch (e) {
+      setRebindMessage({
+        kind: 'err',
+        text: `重新授权失败：${(e as Error).message}`,
       });
     } finally {
       setRebindBusy(false);
@@ -1963,6 +2025,9 @@ export default function App() {
             rebindBusy={rebindBusy}
             rebindProgress={rebindProgress}
             rebindMessage={rebindMessage}
+            hasBinding={noteAccess?.mode === 'index-only'}
+            onReauthorize={() => void onReauthorizeNotesDirectory()}
+            onDismissNotice={() => setNoteNotice('')}
             onDraftChange={onDraftChange}
             onTogglePreview={() => setPreview((v) => !v)}
             onCloseNote={closeNoteDetail}

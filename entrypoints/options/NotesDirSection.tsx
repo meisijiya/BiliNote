@@ -206,14 +206,31 @@ export default function NotesDirSection() {
         ? (await resolveBindingState(current.handle)).state
         : 'unconfigured';
 
-      if (current && currentState === 'granted') {
-        if (
-          typeof current.handle.isSameEntry === 'function' &&
-          (await current.handle.isSameEntry(handle))
-        ) {
-          setMessage({ kind: 'err', text: '新目录与当前绑定目录相同，无需更换。' });
-          return;
+      const sameEntry =
+        current !== null &&
+        typeof current.handle.isSameEntry === 'function' &&
+        (await current.handle.isSameEntry(handle));
+
+      if (current && sameEntry) {
+        // 选中的就是当前目录：当「重新授权」处理，不触发复制，也不再报错
+        const status = await requestBindingPermission(current.handle);
+        await refresh();
+        if (canWriteNotes(status.state)) {
+          triggerPendingFlush();
+          setMessage({
+            kind: 'ok',
+            text: `当前已绑定「${handle.name}」，无需更换；读写权限已确认。`,
+          });
+        } else {
+          setMessage({
+            kind: 'err',
+            text: `选中的就是当前绑定目录，但没有拿到写权限：${stateHint(status)}`,
+          });
         }
+        return;
+      }
+
+      if (current && currentState === 'granted') {
         // 更换目录：新目录先作为候选保存，复制校验通过后才替换正式绑定
         await saveBindingCandidate(handle);
         setCandidateName(handle.name);

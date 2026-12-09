@@ -107,6 +107,21 @@ export function canWriteNotes(state: BindingState): boolean {
   return state === 'granted';
 }
 
+/**
+ * 重新申请已绑定目录的写权限（必须在用户手势内调用）。
+ *
+ * 句柄经 IndexedDB 往返后，Chrome 可能把读写权限降回 `prompt`；只有重新
+ * `requestPermission` 才能恢复写入，否则文件服务会按「需要授权」失败关闭。
+ * 面板「重新授权」与设置页对同一目录的重选都走这里。
+ */
+export async function reauthorizeBinding(
+  handle?: BindingDirectoryHandle | null,
+): Promise<BindingStatus> {
+  const target = handle !== undefined ? handle : ((await loadBindingDir())?.handle ?? null);
+  if (!target) return { state: 'unconfigured' };
+  return requestBindingPermission(target);
+}
+
 interface DirectoryPickerWindow {
   showDirectoryPicker?: (options?: {
     mode?: 'read' | 'readwrite';
