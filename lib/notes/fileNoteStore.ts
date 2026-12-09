@@ -324,31 +324,13 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
           const sameIdentity =
             existingMeta !== undefined &&
             canonicalNoteKey(existingMeta.noteKey) === noteKey;
-          if (sameIdentity && error instanceof FileConflictError && existingMeta) {
-            // 磁盘上就是这份笔记，但索引丢失（外部创建/清空索引/上次半途失败）：
-            // 先按文件重建索引，再用 force 覆盖（旧版本由文件服务写入 .history/）。
-            await index.put(
-              buildNoteIndexRow(
-                { ...existingMeta, noteKey },
-                finalPath,
-                (input.blocks?.length ?? 0) > 0,
-                now(),
-              ),
-            );
-            saved = await files.saveNoteFile(finalPath, {
-              content: input.contentMd,
-              meta: { ...meta, createdAt: existingMeta.createdAt },
-              ...(input.blocks !== undefined ? { blocks: input.blocks } : {}),
-              expectedRev: existingMeta.rev,
-              force: true,
-            });
-            break;
-          }
           if (sameIdentity) {
+            // 磁盘上就是这份笔记，但索引丢了：不在这里直接覆盖——调用方需要先
+            // 扫描纳入索引、合并 `## 学习问答`，再用 force 覆盖（旧版本进 .history/）。
             throw new NoteFileConflictError(
-              undefined,
+              existingMeta ? await latestRecord(error as FileConflictError, finalPath) : undefined,
               latest,
-              '同名笔记文件已被外部创建，且无法解析其 frontmatter，未覆盖',
+              '同名笔记文件已存在但索引缺失，交给调用方合并后覆盖',
             );
           }
           if (attempt >= 5) {
