@@ -56,12 +56,12 @@ describe('文件化笔记创建', () => {
 
     const [videoDir, fileName] = note.filePath!;
     expect(videoDir).toBe('我的课程 [BV1a]');
-    expect(fileName).toBe('P1 入门 [standard].md');
+    expect(fileName).toBe('P1 入门.md');
 
     const text = noteFileAt(note.filePath!).content;
     const meta = readNoteMeta(parseNoteFile(text)!)!;
     expect(meta).toMatchObject({
-      noteKey: 'BV1a-100-standard',
+      noteKey: 'BV1a-100',
       bvid: 'BV1a',
       cid: 100,
       style: 'standard',
@@ -71,13 +71,13 @@ describe('文件化笔记创建', () => {
     });
     expect(text).toContain('# 正文');
 
-    const blocksFile = noteFileAt(['我的课程 [BV1a]', 'P1 入门 [standard].blocks.json']);
+    const blocksFile = noteFileAt(['我的课程 [BV1a]', 'P1 入门.blocks.json']);
     expect(JSON.parse(blocksFile.content)).toMatchObject({
       version: 1,
       blocks: [{ type: 'callout', body: '结论' }],
     });
 
-    const row = await db.noteIndex.get('BV1a-100-standard');
+    const row = await db.noteIndex.get('BV1a-100');
     expect(row).toBeDefined();
     expect(row).not.toHaveProperty('contentMd');
     expect(row).not.toHaveProperty('blocks');
@@ -90,7 +90,7 @@ describe('文件化笔记创建', () => {
     await expect(store.create(input({ contentMd: '# 覆盖' }))).rejects.toThrow(
       /已存在/,
     );
-    expect(noteFileAt(['我的课程 [BV1a]', 'P1 入门 [standard].md']).content).toContain(
+    expect(noteFileAt(['我的课程 [BV1a]', 'P1 入门.md']).content).toContain(
       '# 正文',
     );
   });
@@ -135,7 +135,7 @@ describe('重复 noteKey 副本（~N）保存', () => {
     expect(readNoteMeta(parseNoteFile(noteFileAt(['副本.md']).content)!)?.noteKey).toBe(dupKey);
   });
 
-  it('显式改风格才重键为 bvid-cid-style', async () => {
+  it('改风格只更新元数据，不重键也不改文件路径', async () => {
     const { dupKey, meta } = await seedDuplicate();
     clock = 2_000;
 
@@ -145,9 +145,11 @@ describe('重复 noteKey 副本（~N）保存', () => {
       { expectedRev: meta.rev, expectedContentHash: meta.contentHash },
     );
 
-    expect(saved.noteKey).toBe('BV1a-100-brief');
-    expect(await db.noteIndex.get(dupKey)).toBeUndefined();
-    expect(await db.noteIndex.get('BV1a-100-brief')).toBeDefined();
+    expect(saved.noteKey).toBe(dupKey);
+    expect(saved.style).toBe('brief');
+    expect(saved.filePath).toEqual(['副本.md']);
+    expect(await db.noteIndex.get(dupKey)).toBeDefined();
+    expect(readNoteMeta(parseNoteFile(noteFileAt(['副本.md']).content)!)?.style).toBe('brief');
   });
 });
 
@@ -168,50 +170,43 @@ describe('笔记溯源元数据', () => {
   });
 });
 
-describe('笔记风格切换', () => {
-  it('同一分P的不同风格是两份独立笔记（key/文件/索引都不同）', async () => {
+describe('每个分P只有一份笔记（风格是元数据）', () => {
+  it('同一分P换风格再创建会撞同一身份，不会产生第二份', async () => {
     const standard = await store.create(input({ style: 'standard' }));
-    const brief = await store.create(input({ style: 'brief', contentMd: '# 速览' }));
-
-    expect(standard.noteKey).toBe('BV1a-100-standard');
-    expect(brief.noteKey).toBe('BV1a-100-brief');
-    expect(standard.filePath).not.toEqual(brief.filePath);
-    expect(standard.filePath![1]).toContain('[standard]');
-    expect(brief.filePath![1]).toContain('[brief]');
-
-    const listed = await store.list({ bvid: 'BV1a' });
-    expect(listed.map((n) => n.style).sort()).toEqual(['brief', 'standard']);
-    expect((await db.noteIndex.toArray()).map((r) => r.noteKey).sort()).toEqual([
-      'BV1a-100-brief',
-      'BV1a-100-standard',
-    ]);
-    expect(noteFileAt(standard.filePath!).content).toContain('noteKey: BV1a-100-standard');
-    expect(noteFileAt(brief.filePath!).content).toContain('noteKey: BV1a-100-brief');
-  });
-
-  it('保存一种风格不会改动另一种风格的内容', async () => {
-    const standard = await store.create(input({ style: 'standard', contentMd: '# 标准' }));
-    const brief = await store.create(input({ style: 'brief', contentMd: '# 速览' }));
-    clock = 2_000;
-
-    await store.save(standard.noteKey, { contentMd: '# 标准 v2' }, { expectedRev: standard.rev });
-
-    expect((await store.get(standard.noteKey))!.contentMd).toBe('# 标准 v2');
-    const briefAfter = (await store.get(brief.noteKey))!;
-    expect(briefAfter.contentMd).toBe('# 速览');
-    expect(briefAfter.rev).toBe(brief.rev);
-  });
-
-  it('改风格撞已有同风格笔记时拒绝覆盖', async () => {
-    const standard = await store.create(input({ style: 'standard', contentMd: '# 标准' }));
-    const brief = await store.create(input({ style: 'brief', contentMd: '# 速览' }));
-
     await expect(
-      store.save(standard.noteKey, { style: 'brief' }, { expectedRev: standard.rev }),
+      store.create(input({ style: 'brief', contentMd: '# 速览' })),
     ).rejects.toMatchObject({ kind: 'already-exists' });
 
-    expect((await store.get('BV1a-100-standard'))!.contentMd).toBe('# 标准');
-    expect((await store.get('BV1a-100-brief'))!.contentMd).toBe('# 速览');
+    expect(standard.noteKey).toBe('BV1a-100');
+    expect(standard.filePath![1]).toBe('P1 入门.md');
+    expect((await store.list({ bvid: 'BV1a' })).map((n) => n.noteKey)).toEqual(['BV1a-100']);
+    expect((await db.noteIndex.toArray()).map((r) => r.noteKey)).toEqual(['BV1a-100']);
+  });
+
+  it('保存新风格替换正文并更新风格元数据，保留同一文件', async () => {
+    const note = await store.create(input({ style: 'standard', contentMd: '# 标准' }));
+    clock = 2_000;
+
+    const saved = await store.save(
+      note.noteKey,
+      { contentMd: '# 精简', style: 'brief' },
+      { expectedRev: note.rev },
+    );
+
+    expect(saved.noteKey).toBe(note.noteKey);
+    expect(saved.style).toBe('brief');
+    expect(saved.contentMd).toBe('# 精简');
+    expect(noteFileAt(note.filePath!).content).toContain('style: brief');
+    expect(await db.noteIndex.get(note.noteKey)).toBeDefined();
+  });
+
+  it('不同分P仍是两份独立笔记', async () => {
+    const first = await store.create(input({ cid: 100 }));
+    const second = await store.create(input({ cid: 101, partTitle: 'P2 进阶', title: 'P2' }));
+
+    expect(first.noteKey).toBe('BV1a-100');
+    expect(second.noteKey).toBe('BV1a-101');
+    expect(first.filePath).not.toEqual(second.filePath);
   });
 });
 
@@ -247,7 +242,7 @@ describe('文件化笔记读取与保存', () => {
   it('blocks 保存写 sidecar，清空 blocks 删除 sidecar', async () => {
     const note = await store.create(input({ blocks: [{ type: 'callout', body: '结论' }] }));
     const sidecar = () =>
-      noteFileAt(['我的课程 [BV1a]', 'P1 入门 [standard].blocks.json']);
+      noteFileAt(['我的课程 [BV1a]', 'P1 入门.blocks.json']);
 
     clock = 2_000;
     await store.save(note.noteKey, { blocks: [{ type: 'quiz', body: '问题' }] }, {
@@ -263,7 +258,7 @@ describe('文件化笔记读取与保存', () => {
       expectedRev: current!.rev,
       expectedContentHash: current!.contentHash!,
     });
-    expect(dir.children.get('我的课程 [BV1a]')!.files.has('P1 入门 [standard].blocks.json')).toBe(
+    expect(dir.children.get('我的课程 [BV1a]')!.files.has('P1 入门.blocks.json')).toBe(
       false,
     );
     expect((await store.get(note.noteKey))?.blocks).toBeUndefined();
@@ -274,14 +269,14 @@ describe('文件化笔记读取与保存', () => {
     clock = 2_000;
     await store.create(input({ bvid: 'BV2b', cid: 1, videoTitle: '另一个', partTitle: '唯一' }));
     clock = 3_000;
-    await store.save('BV1a-100-standard', { title: '改过标题' }, { expectedRev: 1 });
+    await store.save('BV1a-100', { title: '改过标题' }, { expectedRev: 1 });
 
     const all = await store.list();
-    expect(all.map((n) => n.noteKey)).toEqual(['BV1a-100-standard', 'BV2b-1-standard']);
+    expect(all.map((n) => n.noteKey)).toEqual(['BV1a-100', 'BV2b-1']);
     expect(all[0]!.contentMd).toBe('# 正文');
     expect(all[0]!.title).toBe('改过标题');
     expect((await store.list({ bvid: 'BV2b' })).map((n) => n.noteKey)).toEqual([
-      'BV2b-1-standard',
+      'BV2b-1',
     ]);
   });
 });
@@ -295,7 +290,7 @@ describe('笔记身份错误（kind + userMessage）', () => {
     expect(String(exists.userMessage)).toContain('已存在');
 
     const missing = await store
-      .save('BV1a-999-standard', { contentMd: '# x' })
+      .save('BV1a-999', { contentMd: '# x' })
       .catch((e) => e);
     expect(missing).toMatchObject({ kind: 'not-found' });
     expect(String(missing.userMessage)).toContain('不存在');
@@ -420,7 +415,7 @@ describe('外部编辑与索引降级', () => {
   it('文件被外部删除后列表仍返回索引元数据，正文为空', async () => {
     const note = await store.create(input());
     const directory = dir.children.get('我的课程 [BV1a]')!;
-    directory.files.delete('P1 入门 [standard].md');
+    directory.files.delete('P1 入门.md');
 
     const rows = await store.list({ bvid: 'BV1a' });
     expect(rows).toHaveLength(1);

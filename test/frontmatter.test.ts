@@ -11,7 +11,7 @@ import {
 } from '../lib/notes/frontmatter';
 
 const baseMeta: NoteFrontmatterMeta = {
-  noteKey: 'BV1a-100-standard',
+  noteKey: 'BV1a-100',
   bvid: 'BV1a',
   cid: 100,
   style: 'standard',
@@ -49,7 +49,7 @@ describe('frontmatter 解析与往返', () => {
   it('序列化后的文件解析回来字节一致（含未知键、空行、缩进嵌套）', () => {
     const text = [
       '---',
-      'noteKey: BV1a-100-standard',
+      'noteKey: BV1a-100',
       'bvid: BV1a',
       'cid: 100',
       'style: standard',
@@ -83,7 +83,7 @@ describe('frontmatter 解析与往返', () => {
   it('readNoteMeta 读取插件键并补默认值', () => {
     const text = [
       '---',
-      'noteKey: BV1a-100-standard',
+      'noteKey: BV1a-100',
       'bvid: BV1a',
       'cid: 100',
       'title: 标题',
@@ -92,7 +92,7 @@ describe('frontmatter 解析与往返', () => {
     ].join('\n');
     const meta = readNoteMeta(parseNoteFile(text)!)!;
     expect(meta).toMatchObject({
-      noteKey: 'BV1a-100-standard',
+      noteKey: 'BV1a-100',
       bvid: 'BV1a',
       cid: 100,
       title: '标题',
@@ -132,7 +132,7 @@ describe('updateNoteMeta 保留未知键', () => {
     const doc = parseNoteFile(
       [
         '---',
-        'noteKey: BV1a-100-standard',
+        'noteKey: BV1a-100',
         'bvid: BV1a',
         'cid: 100',
         'obsidian: true',
@@ -158,7 +158,7 @@ describe('updateNoteMeta 保留未知键', () => {
     const lines = text.split('\n');
     expect(lines.slice(0, 4)).toEqual([
       '---',
-      'noteKey: BV1a-100-standard',
+      'noteKey: BV1a-100',
       'bvid: BV1a',
       'cid: 100',
     ]);
@@ -175,7 +175,7 @@ describe('updateNoteMeta 保留未知键', () => {
     const doc = parseNoteFile(
       [
         '---',
-        'noteKey: BV1a-100-standard',
+        'noteKey: BV1a-100',
         'bvid: BV1a',
         'cid: 100',
         'title: 标题',
@@ -201,7 +201,7 @@ describe('updateNoteMeta 保留未知键', () => {
 describe('笔记溯源元数据', () => {
   it('modelId 与 reasoningEffort 往返，未知键仍原样保留', () => {
     const doc = parseNoteFile(
-      ['---', 'noteKey: BV1a-100-standard', 'bvid: BV1a', 'cid: 100', 'custom: keep-me', '---', '', '# 正文'].join('\n'),
+      ['---', 'noteKey: BV1a-100', 'bvid: BV1a', 'cid: 100', 'custom: keep-me', '---', '', '# 正文'].join('\n'),
     )!;
     const text = serializeNoteFile(
       updateNoteMeta(doc, {

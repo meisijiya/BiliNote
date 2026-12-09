@@ -27,7 +27,7 @@ import { rebuildNoteIndex, scanNotesDirectory } from '../lib/notes/scan';
 import type { UiPrefs } from '../lib/types';
 import { fakeDirectoryHandle } from './fakeDirectoryHandle';
 
-const NOTE_KEY = 'BV1a-100-standard';
+const NOTE_KEY = 'BV1a-100';
 
 const emptyTables: ExportSourceTables = {
   videos: [],
@@ -125,7 +125,7 @@ describe('清空扩展数据', () => {
         body,
       ),
     );
-    await files.writeText('课程 [BV1a]/P1 入门 [standard].md', text);
+    await files.writeText('课程 [BV1a]/P1 入门.md', text);
     await rebuildNoteIndex(db.noteIndex, await scanNotesDirectory({ files }));
     expect(await db.noteIndex.count()).toBe(1);
 
@@ -138,7 +138,7 @@ describe('清空扩展数据', () => {
 
     // 笔记目录侧：Markdown 文件原样保留
     await expect(
-      files.readText('课程 [BV1a]/P1 入门 [standard].md'),
+      files.readText('课程 [BV1a]/P1 入门.md'),
     ).resolves.toBe(text);
 
     // 重新绑定目录（新的 handle 指向同一目录）后扫描恢复列表

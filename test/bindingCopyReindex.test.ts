@@ -11,7 +11,7 @@ import { reindexAfterCopy } from '../lib/notes/bindingCopyService';
 import type { NotesDirectoryHandle } from '../lib/notes/fileService';
 import { fakeDirectoryHandle } from './fakeDirectoryHandle';
 
-const NOTE_KEY = ['BV1xx', '11', 'standard'].join('-');
+const NOTE_KEY = ['BV1xx', '11'].join('-');
 
 function meta(): NoteFrontmatterMeta {
   return {
@@ -37,7 +37,7 @@ function targetNotes() {
       '操作系统 [BV1xx]': fakeDirectoryHandle({
         name: '操作系统 [BV1xx]',
         files: {
-          'P1 导论 [standard].md': serializeNoteFile(createNoteFile(meta(), '# 导论')),
+          'P1 导论.md': serializeNoteFile(createNoteFile(meta(), '# 导论')),
         },
       }),
     },
@@ -61,13 +61,13 @@ describe('reindexAfterCopy', () => {
       cid: 11,
       title: '操作系统',
       style: 'standard',
-      path: ['操作系统 [BV1xx]', 'P1 导论 [standard].md'],
+      path: ['操作系统 [BV1xx]', 'P1 导论.md'],
     });
   });
 
   it('删除新目录里已经不存在的旧索引行', async () => {
     await db.noteIndex.put({
-      noteKey: 'BVgone-1-standard',
+      noteKey: 'BVgone-1',
       bvid: 'BVgone',
       cid: 1,
       style: 'standard',
@@ -85,7 +85,7 @@ describe('reindexAfterCopy', () => {
 
     await reindexAfterCopy(targetNotes() as unknown as NotesDirectoryHandle);
 
-    expect(await db.noteIndex.get('BVgone-1-standard')).toBeUndefined();
+    expect(await db.noteIndex.get('BVgone-1')).toBeUndefined();
     expect(await db.noteIndex.get(NOTE_KEY)).toBeDefined();
   });
 });

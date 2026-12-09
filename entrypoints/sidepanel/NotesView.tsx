@@ -34,7 +34,6 @@ import {
   keepExternalDuplicate,
   listTrashEntries,
   noteForPart,
-  noteForStyle,
   purgeTrashEntry,
   removeExternalMissingIndex,
   restoreTrashEntry,
@@ -702,22 +701,13 @@ export default function NotesView(props: NotesViewProps) {
             </div>
           )}
 
-          {activeCard && activeCard.styles.length > 1 && (
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {activeCard.styles.map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() =>
-                    props.onOpenNote(noteForStyle(activeCard, st, activeNote.cid)?.noteKey)
-                  }
-                  className={chipClass(activeNote.style === st)}
-                >
-                  {noteStyleLabel(st)}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3 dark:text-ink-3-dark">
+            <span>生成风格</span>
+            <span className="rounded-full bg-surface-2 dark:bg-surface-2-dark px-2 py-0.5 text-ink-2 dark:text-ink-2-dark">
+              {noteStyleLabel(activeNote.style)}
+            </span>
+            <span>（改风格请回课程页重新生成，每个分P只保留一份笔记）</span>
+          </div>
 
           {(activeNote.modelId || activeNote.reasoningEffort) && (
             <p className="mt-1.5 text-[11px] text-ink-3 dark:text-ink-3-dark">

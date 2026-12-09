@@ -24,23 +24,23 @@ function courseTree(): FakeDirectoryHandle {
   const course = fakeDirectoryHandle({
     name: '操作系统 [BV1xx]',
     files: {
-      'P1 导论 [standard].md': '# 导论\n正文',
-      'P1 导论 [standard].blocks.json': '[{"id":"b1"}]',
+      'P1 导论.md': '# 导论\n正文',
+      'P1 导论.blocks.json': '[{"id":"b1"}]',
     },
   });
   const historyNote = fakeDirectoryHandle({
-    name: 'BV1xx-11-standard',
+    name: 'BV1xx-11',
     files: {
       '1700000000000-1.md': '旧正文',
       '1700000000000-1.blocks.json': '[]',
     },
   });
   const trashEntry = fakeDirectoryHandle({
-    name: '1700000009999-BV1xx-12-standard',
+    name: '1700000009999-BV1xx-12',
     children: {
       '操作系统 [BV1xx]': fakeDirectoryHandle({
         name: '操作系统 [BV1xx]',
-        files: { 'P2 进程 [standard].md': '已删除正文' },
+        files: { 'P2 进程.md': '已删除正文' },
       }),
     },
   });
@@ -51,11 +51,11 @@ function courseTree(): FakeDirectoryHandle {
       '操作系统 [BV1xx]': course,
       '.history': fakeDirectoryHandle({
         name: '.history',
-        children: { 'BV1xx-11-standard': historyNote },
+        children: { 'BV1xx-11': historyNote },
       }),
       '.trash': fakeDirectoryHandle({
         name: '.trash',
-        children: { '1700000009999-BV1xx-12-standard': trashEntry },
+        children: { '1700000009999-BV1xx-12': trashEntry },
       }),
     },
   });
@@ -101,17 +101,17 @@ describe('changeBindingDirectory 递归复制整棵树', () => {
 
     expect(await textAt(target, ['根笔记.md'])).toBe('根正文');
     expect(
-      await textAt(target, ['操作系统 [BV1xx]', 'P1 导论 [standard].md']),
+      await textAt(target, ['操作系统 [BV1xx]', 'P1 导论.md']),
     ).toBe('# 导论\n正文');
     expect(
-      await textAt(target, ['.history', 'BV1xx-11-standard', '1700000000000-1.md']),
+      await textAt(target, ['.history', 'BV1xx-11', '1700000000000-1.md']),
     ).toBe('旧正文');
     expect(
       await textAt(target, [
         '.trash',
-        '1700000009999-BV1xx-12-standard',
+        '1700000009999-BV1xx-12',
         '操作系统 [BV1xx]',
-        'P2 进程 [standard].md',
+        'P2 进程.md',
       ]),
     ).toBe('已删除正文');
 
@@ -130,7 +130,7 @@ describe('changeBindingDirectory 递归复制整棵树', () => {
     expect(source.children.has('.history')).toBe(true);
     expect(source.children.has('.trash')).toBe(true);
     expect(
-      await textAt(source, ['.history', 'BV1xx-11-standard', '1700000000000-1.md']),
+      await textAt(source, ['.history', 'BV1xx-11', '1700000000000-1.md']),
     ).toBe('旧正文');
   });
 

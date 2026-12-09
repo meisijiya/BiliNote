@@ -21,7 +21,7 @@ import {
 } from './fakeDirectoryHandle';
 
 const DAY = 24 * 60 * 60 * 1000;
-const KEY = 'BV1a-100-standard';
+const KEY = 'BV1a-100';
 
 let clock = 1_000;
 let dir: FakeDirectoryHandle;

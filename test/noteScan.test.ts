@@ -17,7 +17,7 @@ import {
 import { rebuildNoteIndex, scanNotesDirectory } from '../lib/notes/scan';
 import { fakeDirectoryHandle, type FakeDirectoryHandle } from './fakeDirectoryHandle';
 
-const NOTE_KEY = 'BV1a-100-standard';
+const NOTE_KEY = 'BV1a-100';
 
 function dirHandle(): FakeDirectoryHandle {
   return fakeDirectoryHandle();
@@ -82,13 +82,13 @@ describe('scanNotesDirectory', () => {
 
     await writeNote(
       service,
-      '课程 [BV1a]/P1 入门 [standard].md',
+      '课程 [BV1a]/P1 入门.md',
       {},
       '# 正文',
       blocks,
     );
     await writeNote(service, `.history/${NOTE_KEY}/1000-1.md`);
-    await writeNote(service, `.trash/1000-${NOTE_KEY}/P1 入门 [standard].md`);
+    await writeNote(service, `.trash/1000-${NOTE_KEY}/P1 入门.md`);
     await service.writeText('readme.md', '# 不是笔记');
     await service.writeText('文案.txt', '没有 frontmatter');
 
@@ -101,7 +101,7 @@ describe('scanNotesDirectory', () => {
     expect(result.notes).toHaveLength(1);
     const [note] = result.notes;
     expect(note!.noteKey).toBe(NOTE_KEY);
-    expect(note!.path).toEqual(['课程 [BV1a]', 'P1 入门 [standard].md']);
+    expect(note!.path).toEqual(['课程 [BV1a]', 'P1 入门.md']);
     expect(note!.hasBlocks).toBe(true);
     expect(note!.meta).toMatchObject({
       noteKey: NOTE_KEY,
@@ -134,38 +134,38 @@ describe('scanNotesDirectory', () => {
   it('外部重命名文件后仍按 frontmatter 的 noteKey 找到', async () => {
     const dir = dirHandle();
     const service = serviceOf(dir);
-    await writeNote(service, '旧目录 [BV1a]/旧名 [standard].md');
+    await writeNote(service, '旧目录 [BV1a]/旧名.md');
 
     const before = await scanNotesDirectory({ files: service });
-    await service.remove('旧目录 [BV1a]/旧名 [standard].md');
-    await writeNote(service, '新目录 [BV1a]/改名后 [standard].md');
+    await service.remove('旧目录 [BV1a]/旧名.md');
+    await writeNote(service, '新目录 [BV1a]/改名后.md');
 
     const after = await scanNotesDirectory({ files: service });
 
     expect(before.notes[0]!.noteKey).toBe(NOTE_KEY);
     expect(after.notes[0]!.noteKey).toBe(NOTE_KEY);
-    expect(after.notes[0]!.path).toEqual(['新目录 [BV1a]', '改名后 [standard].md']);
+    expect(after.notes[0]!.path).toEqual(['新目录 [BV1a]', '改名后.md']);
   });
 
   it('重复 noteKey 只标记冲突并选最近更新的一份，不删除任何文件', async () => {
     const dir = dirHandle();
     const service = serviceOf(dir);
-    await writeNote(service, 'A/旧 [standard].md', { updatedAt: 1_000, rev: 3 });
-    await writeNote(service, 'B/新 [standard].md', { updatedAt: 9_000, rev: 1 });
+    await writeNote(service, 'A/旧.md', { updatedAt: 1_000, rev: 3 });
+    await writeNote(service, 'B/新.md', { updatedAt: 9_000, rev: 1 });
 
     const result = await scanNotesDirectory({ files: service });
 
     expect(result.notes).toHaveLength(1);
-    expect(result.notes[0]!.path).toEqual(['B', '新 [standard].md']);
+    expect(result.notes[0]!.path).toEqual(['B', '新.md']);
     expect(result.conflicts).toHaveLength(1);
     expect(result.conflicts[0]!.noteKey).toBe(NOTE_KEY);
     expect(result.conflicts[0]!.notes.map((note) => note.path)).toEqual([
-      ['B', '新 [standard].md'],
-      ['A', '旧 [standard].md'],
+      ['B', '新.md'],
+      ['A', '旧.md'],
     ]);
     // 两份文件都还在（冲突交给 UI，不自动删）
-    expect(dir.children.get('A')!.files.has('旧 [standard].md')).toBe(true);
-    expect(dir.children.get('B')!.files.has('新 [standard].md')).toBe(true);
+    expect(dir.children.get('A')!.files.has('旧.md')).toBe(true);
+    expect(dir.children.get('B')!.files.has('新.md')).toBe(true);
   });
 
   it('非法路径的文件被忽略而不是抛错', async () => {
@@ -190,7 +190,7 @@ describe('rebuildNoteIndex', () => {
   it('按 noteKey 覆盖索引，重命名后不产生重复行，删除文件后清掉幽灵行', async () => {
     const dir = dirHandle();
     const service = serviceOf(dir);
-    await writeNote(service, '课程 [BV1a]/P1 [standard].md');
+    await writeNote(service, '课程 [BV1a]/P1.md');
 
     const first = await scanNotesDirectory({ files: service });
     const rebuilt = await rebuildNoteIndex(db.noteIndex, first, { now: () => 5_000 });
@@ -200,16 +200,16 @@ describe('rebuildNoteIndex', () => {
     const row = await db.noteIndex.get(NOTE_KEY);
     expect(row).toMatchObject({
       noteKey: NOTE_KEY,
-      path: ['课程 [BV1a]', 'P1 [standard].md'],
+      path: ['课程 [BV1a]', 'P1.md'],
       hasBlocks: false,
       indexedAt: 5_000,
       rev: 2,
     });
 
-    await service.remove('课程 [BV1a]/P1 [standard].md');
+    await service.remove('课程 [BV1a]/P1.md');
     await writeNote(
       service,
-      '改名课程 [BV1a]/P1 [standard].md',
+      '改名课程 [BV1a]/P1.md',
       { updatedAt: 8_000, rev: 4 },
       '# 新正文',
     );
@@ -223,10 +223,10 @@ describe('rebuildNoteIndex', () => {
     expect(await db.noteIndex.count()).toBe(1);
     expect((await db.noteIndex.get(NOTE_KEY))!.path).toEqual([
       '改名课程 [BV1a]',
-      'P1 [standard].md',
+      'P1.md',
     ]);
 
-    await service.remove('改名课程 [BV1a]/P1 [standard].md');
+    await service.remove('改名课程 [BV1a]/P1.md');
     const third = await rebuildNoteIndex(
       db.noteIndex,
       await scanNotesDirectory({ files: service }),
@@ -239,10 +239,10 @@ describe('rebuildNoteIndex', () => {
   it('pruneMissing=false 时保留索引里的旧行', async () => {
     const dir = dirHandle();
     const service = serviceOf(dir);
-    await writeNote(service, '课程 [BV1a]/P1 [standard].md');
+    await writeNote(service, '课程 [BV1a]/P1.md');
     await rebuildNoteIndex(db.noteIndex, await scanNotesDirectory({ files: service }));
 
-    await service.remove('课程 [BV1a]/P1 [standard].md');
+    await service.remove('课程 [BV1a]/P1.md');
     const result = await rebuildNoteIndex(
       db.noteIndex,
       await scanNotesDirectory({ files: service }),

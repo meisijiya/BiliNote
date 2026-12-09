@@ -859,7 +859,7 @@ describe('CHAT_PORT 契约', () => {
     expect(turns[0].topicId).toBe(ready.topicId);
     expect(turns[0].noteWriteStatus).toBe('written');
     // P1.3：文件 CAS 路径真正写入了问答块
-    const noteKey = 'BV1chat-55-standard';
+    const noteKey = 'BV1chat-55';
     const written = port.events.find((e) => e.type === 'note-written') as {
       noteKey?: string;
     };
@@ -882,7 +882,7 @@ describe('CHAT_PORT 契约', () => {
       { deltas: ['第二次'], outcome: OK_OUTCOME },
     ];
     const port = connectPort(CHAT_PORT);
-    const noteKey = 'BV1chat-55-standard';
+    const noteKey = 'BV1chat-55';
 
     // 默认关闭：不排期
     ask(port, { clientRequestId: 'r-autosync-off' });
@@ -1052,7 +1052,7 @@ describe('CHAT_PORT 契约', () => {
     const types = port.events.map((e) => e.type);
     expect(types).toContain('note-written');
     expect(types[types.length - 1]).toBe('answer-done');
-    expect(await noteFileContent('BV1chat-55-standard')).toContain('重试后的答案');
+    expect(await noteFileContent('BV1chat-55')).toContain('重试后的答案');
   });
 
   it('C2：笔记写入失败 → note-write-failed 仍在 answer-done 之前', async () => {
@@ -1151,7 +1151,7 @@ describe('聊天读写笔记文件与 pending 队列', () => {
       | { pendingCount: number; noteKey: string }
       | undefined;
     expect(pendingEvent?.pendingCount).toBe(1);
-    expect(pendingEvent?.noteKey).toBe('BV1chat-55-standard');
+    expect(pendingEvent?.noteKey).toBe('BV1chat-55');
     expect((await db.chatTurns.toArray())[0].noteWriteStatus).toBe('pending');
 
     const rows = await listPendingNoteWrites();
@@ -1164,14 +1164,14 @@ describe('聊天读写笔记文件与 pending 队列', () => {
     // 目录恢复授权 → noteSaved 触发补写
     control.fileMode = 'granted';
     const resp = await new Promise((resolve) => {
-      for (const fn of bg.messageListeners) fn({ type: 'noteSaved', noteKey: 'BV1chat-55-standard' }, {}, resolve);
+      for (const fn of bg.messageListeners) fn({ type: 'noteSaved', noteKey: 'BV1chat-55' }, {}, resolve);
     });
     expect(resp).toMatchObject({ ok: true });
     await vi.waitFor(async () => {
       expect(await listPendingNoteWrites()).toEqual([]);
     });
     expect((await db.chatTurns.toArray())[0].noteWriteStatus).toBe('written');
-    expect(await noteFileContent('BV1chat-55-standard')).toContain('先存队列的答案');
+    expect(await noteFileContent('BV1chat-55')).toContain('先存队列的答案');
     expect(control.sentMessages.some((m) => m.type === 'noteChanged')).toBe(true);
   });
 });
@@ -1180,10 +1180,10 @@ describe('聊天读写笔记文件与 pending 队列', () => {
 
 describe('SW 启动：syncing 归位 pending，不自动重放（外部同步默认手动）', () => {
   it('stale syncing → pending；pending/error/synced 不动；不发起任何同步', async () => {
-    const keyA = 'BV1r-1-standard';
-    const keyB = 'BV1r-2-standard';
-    const keyC = 'BV1r-3-standard';
-    const keyD = 'BV1r-4-standard';
+    const keyA = 'BV1r-1';
+    const keyB = 'BV1r-2';
+    const keyC = 'BV1r-3';
+    const keyD = 'BV1r-4';
     const base = { lastSyncedAt: 0, notionLastEditedTime: '' };
     await db.notionMappings.add({ noteKey: keyA, ...base, syncStatus: 'syncing' });
     await db.notionMappings.add({ noteKey: keyB, ...base, syncStatus: 'pending' });
@@ -1239,7 +1239,7 @@ describe('笔记保存后的自动同步（prefs.autoSyncNotion，默认关）',
   it('默认不自动 push（即使已配置连接）', async () => {
     control.activeConnectorProfile = notionProfile();
     startBg();
-    const resp = await sendMessage({ type: 'noteSaved', noteKey: 'BV1x-2-standard' });
+    const resp = await sendMessage({ type: 'noteSaved', noteKey: 'BV1x-2' });
     expect(resp?.ok).toBe(true);
     expect(control.syncCalls).toEqual([]);
   });
@@ -1262,8 +1262,8 @@ describe('笔记保存后的自动同步（prefs.autoSyncNotion，默认关）',
     });
     await setPrefs({ autoSyncNotion: true });
     startBg();
-    const resp = await sendMessage({ type: 'noteSaved', noteKey: 'BV1x-2-standard' });
+    const resp = await sendMessage({ type: 'noteSaved', noteKey: 'BV1x-2' });
     expect(resp?.ok).toBe(true);
-    expect(control.syncCalls).toEqual(['BV1x-2-standard']);
+    expect(control.syncCalls).toEqual(['BV1x-2']);
   });
 });

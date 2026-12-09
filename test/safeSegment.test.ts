@@ -56,24 +56,23 @@ describe('safeSegment', () => {
 });
 
 describe('笔记路径构建', () => {
-  it('笔记目录/视频目录/分P文件，style 进入文件名', () => {
+  it('笔记目录/视频目录/分P文件，文件名不带风格', () => {
     const paths = buildNoteFilePaths({
       videoTitle: '我的:课程',
       bvid: 'BV1a',
       partTitle: 'P1 / 入门',
-      style: 'exam',
     });
-    expect(paths.path).toEqual(['我的课程 [BV1a]', 'P1 入门 [exam].md']);
-    expect(paths.blocksPath).toEqual(['我的课程 [BV1a]', 'P1 入门 [exam].blocks.json']);
+    expect(paths.path).toEqual(['我的课程 [BV1a]', 'P1 入门.md']);
+    expect(paths.blocksPath).toEqual(['我的课程 [BV1a]', 'P1 入门.blocks.json']);
   });
 
-  it('缺少分P标题时退回视频标题；style 缺省 standard', () => {
+  it('缺少分P标题时退回视频标题', () => {
     const paths = buildNoteFilePaths({
       videoTitle: '课程',
       bvid: 'BV2b',
       partTitle: '',
     } as never);
-    expect(paths.path).toEqual(['课程 [BV2b]', '课程 [standard].md']);
+    expect(paths.path).toEqual(['课程 [BV2b]', '课程.md']);
   });
 
   it('bvid 与标题都做清洗；超长标题整体仍在字节上限内', () => {
@@ -81,7 +80,6 @@ describe('笔记路径构建', () => {
       videoTitle: '长'.repeat(200),
       bvid: 'BV:1',
       partTitle: '分P',
-      style: 'brief',
     });
     expect(paths.path[0]).toMatch(/ \[BV1\]$/);
     expect(bytes(paths.path[0]!)).toBeLessThanOrEqual(160);

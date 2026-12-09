@@ -120,6 +120,7 @@ import {
 import { sendFileRequest } from '../lib/notes/fileClient';
 import { getBackgroundNoteStore } from '../lib/notes/backgroundStore';
 import { makeNoteKey } from '../lib/notes/noteKey';
+import { collapseLegacyNoteKeys, collapseLegacyNoteRefs } from '../lib/notes/legacyKeys';
 import { createAutoSyncScheduler } from '../lib/notes/autoSync';
 import {
   countPendingNoteWrites,
@@ -1231,7 +1232,23 @@ function launchJob(job: AnalysisJob): void {
   })();
 }
 
+/** 身份收敛迁移只跑一次：索引旧键 + 聊天/同步引用旧键（幂等，失败不阻断启动） */
+let legacyKeyCollapse: Promise<void> | null = null;
+function collapseLegacyNoteIdentityOnce(): Promise<void> {
+  legacyKeyCollapse ??= (async () => {
+    try {
+      await collapseLegacyNoteKeys(db.noteIndex);
+      await collapseLegacyNoteRefs(db);
+    } catch (e) {
+      // 索引/库未就绪时下次启动重试；不能影响分析/聊天主链路
+      console.warn('[bilinote] 旧笔记身份迁移失败', e);
+    }
+  })();
+  return legacyKeyCollapse;
+}
+
 export default defineBackground(() => {
+  void collapseLegacyNoteIdentityOnce();
   // 点击工具栏图标打开侧边栏
   void browser.sidePanel
     ?.setPanelBehavior({ openPanelOnActionClick: true })

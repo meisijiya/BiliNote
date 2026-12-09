@@ -1339,9 +1339,9 @@ export default function App() {
     const blocks = r.sections.flatMap((sec) => sec.blocks ?? []);
     const title = `${c.title}${part}`;
     const partTitle = c.pages.length > 1 ? c.pages[c.p - 1]?.part : c.title;
-    // 同一视频同一分P同一风格只允许一份笔记：已存在就合并，换风格则新建一份。
+    // 同一视频同一分P只允许一份笔记：风格只是生成参数，切换风格后另存=替换正文。
     // 迁移来的 manual 笔记同样是正式条目，不能再走 create（会撞已存在的 noteKey）。
-    const existing = notes.find((n) => n.cid === c.cid && n.style === style);
+    const existing = notes.find((n) => n.cid === c.cid);
     let noteKey: string | undefined;
     let noteRev = 1;
     let finalMd = courseMd;

@@ -38,14 +38,14 @@ describe('迁移预览（未绑定目录）', () => {
 
     const legacy = await listLegacyPreviewNotes();
     expect(legacy.map((note) => note.noteKey)).toEqual([
-      'BV1a-101-standard',
-      'BV1a-100-standard',
+      'BV1a-101',
+      'BV1a-100',
     ]);
     expect(legacy[0].contentMd).toBe('# 旧正文');
 
     const viaStore = await noteStore.list();
     expect(viaStore.map((note) => note.title)).toEqual(['旧 B', '旧 A']);
-    expect(await noteStore.get('BV1a-100-standard')).toMatchObject({
+    expect(await noteStore.get('BV1a-100')).toMatchObject({
       title: '旧 A',
       contentMd: '# 旧正文',
     });
@@ -58,9 +58,9 @@ describe('迁移预览（未绑定目录）', () => {
       noteStore.create({ bvid: 'BV1a', cid: 100, title: '新', contentMd: '# 新' }),
     ).rejects.toThrow(/未绑定/);
     await expect(
-      noteStore.save('BV1a-100-standard', { contentMd: '# 改' }),
+      noteStore.save('BV1a-100', { contentMd: '# 改' }),
     ).rejects.toThrow(/未绑定/);
-    await expect(noteStore.remove('BV1a-100-standard')).rejects.toThrow(/未绑定/);
+    await expect(noteStore.remove('BV1a-100')).rejects.toThrow(/未绑定/);
 
     expect(await db.notes.count()).toBe(1);
     expect((await db.notes.toArray())[0]!.contentMd).toBe('# 旧正文');

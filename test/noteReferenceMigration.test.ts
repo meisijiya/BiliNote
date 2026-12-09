@@ -259,7 +259,7 @@ describe('聊天目标迁移', () => {
   it('没有目标与已迁移的会话都记跳过，重跑幂等', async () => {
     const note = await seedNote();
     await seedSession({ cid: note.cid, targetNoteId: note.id! });
-    await seedSession({ cid: 2, targetNoteKey: 'BV1a-2-standard' });
+    await seedSession({ cid: 2, targetNoteKey: 'BV1a-2' });
     await seedSession({ cid: 3 });
 
     const first = await migrateChatTargets(deps());

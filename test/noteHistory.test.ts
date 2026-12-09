@@ -33,7 +33,7 @@ beforeEach(async () => {
   store = createFileNoteStore({ files, index: db.noteIndex, now: () => clock });
 });
 
-const NOTE_KEY = 'BV1a-100-standard';
+const NOTE_KEY = 'BV1a-100';
 
 function input(overrides: Partial<Parameters<typeof store.create>[0]> = {}) {
   return {
@@ -309,14 +309,14 @@ describe('索引落后于文件', () => {
 
 describe('历史路径与扫描忽略规则', () => {
   it('历史路径为 .history/<noteKey>/<timestamp>-<rev>.md', () => {
-    expect(historyDirectoryPath('BV1a-100-standard')).toEqual([
+    expect(historyDirectoryPath('BV1a-100')).toEqual([
       '.history',
-      'BV1a-100-standard',
+      'BV1a-100',
     ]);
-    expect(isIgnoredNotePath(['.history', 'BV1a-100-standard', '1000-1.md'])).toBe(true);
+    expect(isIgnoredNotePath(['.history', 'BV1a-100', '1000-1.md'])).toBe(true);
     expect(isIgnoredNotePath(['.trash', '1-BV1a', 'note.md'])).toBe(true);
-    expect(isIgnoredNotePath(['我的课程 [BV1a]', 'P1 [standard].blocks.json'])).toBe(true);
-    expect(isIgnoredNotePath(['我的课程 [BV1a]', 'P1 [standard].md'])).toBe(false);
+    expect(isIgnoredNotePath(['我的课程 [BV1a]', 'P1.blocks.json'])).toBe(true);
+    expect(isIgnoredNotePath(['我的课程 [BV1a]', 'P1.md'])).toBe(false);
   });
 
   it('保留策略只处理可识别的版本文件，按时间与 rev 从新到旧保留', () => {
