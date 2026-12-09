@@ -61,6 +61,8 @@ export type BgRequest =
   | { type: 'noteSaved'; noteKey: string }
   /** 目录恢复授权后手动触发 pending 队列补写（设置页重新授权/绑定成功后发） */
   | { type: 'flushPendingNoteWrites' }
+  /** 绑定目录变化广播：面板与设置页的权限/目录状态即时同步 */
+  | { type: 'bindingChanged' }
   /** 面板发起的文件服务请求：由 background 确保 offscreen 存在并转发 */
   | { type: 'fileRequest'; request: FileServiceRequest }
   | { type: 'chatGetState'; bvid: string; cid: number }

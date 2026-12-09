@@ -36,6 +36,11 @@ function triggerPendingFlush(): void {
   void browser.runtime.sendMessage({ type: 'flushPendingNoteWrites' }).catch(() => {});
 }
 
+/** 绑定目录变化：通知面板刷新访问模式与列表（IndexedDB 不触发 storage 事件） */
+function broadcastBindingChanged(): void {
+  void browser.runtime.sendMessage({ type: 'bindingChanged' }).catch(() => {});
+}
+
 const STATE_LABEL: Record<BindingState, string> = {
   unconfigured: '未配置',
   granted: '已授权',
@@ -132,6 +137,26 @@ export default function NotesDirSection() {
       .catch(() => {});
   }, []);
 
+  // 面板里绑定/重新授权后即时同步：IndexedDB 不触发 storage 事件，
+  // 所以监听广播，并在页面重新可见/获得焦点时兜底刷新一次。
+  useEffect(() => {
+    const onMessage = (msg: unknown) => {
+      if ((msg as { type?: string } | null)?.type === 'bindingChanged') void refresh();
+    };
+    const onFocus = () => void refresh();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    browser.runtime.onMessage.addListener(onMessage);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      browser.runtime.onMessage.removeListener(onMessage);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [refresh]);
+
   // offscreen 复制进度：只更新数字，不参与切换判定
   useEffect(() => {
     const listener = (msg: unknown) => {
@@ -154,6 +179,7 @@ export default function NotesDirSection() {
         setCandidateName(null);
         await refresh();
         triggerPendingFlush();
+        broadcastBindingChanged();
         const replaced =
           result.overwritten > 0 ? `，覆盖 ${result.overwritten} 个内容不同的同名文件` : '';
         setMessage({
@@ -217,6 +243,7 @@ export default function NotesDirSection() {
         await refresh();
         if (canWriteNotes(status.state)) {
           triggerPendingFlush();
+          broadcastBindingChanged();
           setMessage({
             kind: 'ok',
             text: `当前已绑定「${handle.name}」，无需更换；读写权限已确认。`,
@@ -244,6 +271,7 @@ export default function NotesDirSection() {
       setCandidateName(null);
       setStatus(await loadBindingStatus());
       triggerPendingFlush();
+      broadcastBindingChanged();
       setMessage({
         kind: 'ok',
         text: `已绑定「${handle.name}」，笔记将保存到其中的 BiliNote/ 子目录`,
