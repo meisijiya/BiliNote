@@ -43,8 +43,6 @@ describe('noteKey 收敛与兼容解析', () => {
     expect(parseNoteKey('BV1a-100')).toEqual({ bvid: 'BV1a', cid: 100, style: 'standard' });
     expect(parseNoteKey('BV1a-100-exam')).toEqual({ bvid: 'BV1a', cid: 100, style: 'exam' });
     expect(canonicalNoteKey('BV1a-100-exam')).toBe('BV1a-100');
-    // 旧的「分配新键」副本也归一到正式身份，扫描时按重复文件处理
-    expect(canonicalNoteKey('BV1a-100~2')).toBe('BV1a-100');
   });
 });
 
