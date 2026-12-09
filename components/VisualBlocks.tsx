@@ -18,7 +18,8 @@ function BlockTitle(props: { children?: string; seconds?: number; onSeek: (s: nu
   );
 }
 
-const FRAME = 'rounded-[10px] border border-line dark:border-line-dark p-3';
+const FRAME =
+  'rounded-[10px] border border-line dark:border-line-dark bg-card dark:bg-card-dark p-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]';
 
 /** 自测卡：答案默认折叠 */
 function Quiz(props: { block: VisualBlock }) {
@@ -239,8 +240,9 @@ export default function VisualBlocks(props: {
   onSeek: (seconds: number) => void;
 }) {
   if (props.blocks.length === 0) return null;
+  // 间距交给调用方（课程分段用分隔线，笔记预览用正文段间隔），块本身只负责排版
   return (
-    <div className="mt-3 space-y-2">
+    <div className="space-y-2">
       {props.blocks.map((b, i) => (
         <Block key={i} block={b} onSeek={props.onSeek} />
       ))}

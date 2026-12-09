@@ -9,6 +9,7 @@
  * - 解析保留原始行，因此「解析 → 序列化」字节级往返（包含空行与嵌套 YAML）。
  */
 import { isNoteStyle, type NoteStyle } from '../summarize/style';
+import type { ReasoningEffort } from '../llm/client';
 import type { NoteSource, NoteTemplate } from './types';
 
 /** 插件维护的 frontmatter 键（顺序即新建文件的写入顺序） */
@@ -17,6 +18,8 @@ export const NOTE_FRONTMATTER_KEYS = [
   'bvid',
   'cid',
   'style',
+  'modelId',
+  'reasoningEffort',
   'title',
   'partTitle',
   'owner',
@@ -38,6 +41,10 @@ export interface NoteFrontmatterMeta {
   bvid: string;
   cid: number;
   style: NoteStyle;
+  /** 生成该笔记的模型（profile 名 / 模型 @ 服务地址）；手工笔记可能缺失 */
+  modelId?: string;
+  /** 生成时的思考程度；缺省 = 跟随模型配置 */
+  reasoningEffort?: ReasoningEffort;
   title: string;
   partTitle?: string;
   owner?: string;
@@ -73,6 +80,16 @@ export interface NoteFileDocument {
 const PLUGIN_KEYS = new Set<string>(NOTE_FRONTMATTER_KEYS);
 const TEMPLATES: ReadonlySet<string> = new Set<NoteTemplate>(['study', 'work', 'blank']);
 const SOURCES: ReadonlySet<string> = new Set<NoteSource>(['ai', 'manual', 'mixed']);
+const EFFORTS: ReadonlySet<string> = new Set<ReasoningEffort>([
+  'none',
+  'low',
+  'medium',
+  'high',
+  'max',
+]);
+function isReasoningEffort(value: string | undefined): value is ReasoningEffort {
+  return value !== undefined && EFFORTS.has(value);
+}
 const ENTRY_LINE = /^([A-Za-z0-9_.-]+):(.*)$/;
 const NEEDS_QUOTE =
   /[\n\r\t]|^[\s"'#&*!|>%@`[\]{},-]|: | #|^(?:true|false|null|~|-?\d+(?:\.\d+)?)$/i;
@@ -211,6 +228,10 @@ export function readNoteMeta(doc: NoteFileDocument): NoteFrontmatterMeta | undef
     ...(optional('partTitle') !== undefined ? { partTitle: optional('partTitle') } : {}),
     ...(optional('owner') !== undefined ? { owner: optional('owner') } : {}),
     ...(optional('cover') !== undefined ? { cover: optional('cover') } : {}),
+    ...(optional('modelId') !== undefined ? { modelId: optional('modelId') } : {}),
+    ...(isReasoningEffort(optional('reasoningEffort'))
+      ? { reasoningEffort: optional('reasoningEffort') as ReasoningEffort }
+      : {}),
     ...(duration !== undefined ? { duration } : {}),
     template: TEMPLATES.has(templateRaw) ? (templateRaw as NoteTemplate) : 'blank',
     source: SOURCES.has(sourceRaw) ? (sourceRaw as NoteSource) : 'manual',

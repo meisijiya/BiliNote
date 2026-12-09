@@ -4,7 +4,7 @@
  * 只负责呈现与笔记页内的纯 UI 状态（搜索、回收站面板、封面加载失败）；
  * 笔记读写、草稿落盘、目录重绑与同步由 App 接线并通过 props 注入。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import MarkdownPreview from '../../components/MarkdownPreview';
 import NoteExternalIssues from '../../components/NoteExternalIssues';
 import NoteMigrationPanel from '../../components/NoteMigrationPanel';
@@ -45,7 +45,12 @@ import {
   type TrashEntry,
 } from '../../lib/notes';
 import type { PendingNoteWriteCounts } from '../../lib/notes/pendingWrites';
-import { noteStyleLabel, stripBlocksFromContent } from '../../lib/summarize';
+import { reasoningEffortLabel } from '../../lib/llm';
+import {
+  noteStyleLabel,
+  splitContentByBlocks,
+  stripBlocksFromContent,
+} from '../../lib/summarize';
 import type { TargetSyncRow } from '../../lib/connectors';
 import type { VideoContextInfo } from '../../lib/messages';
 
@@ -345,6 +350,14 @@ export default function NotesView(props: NotesViewProps) {
     return map;
   }, [externalIssues]);
 
+  /** 预览时把正文按块位置切段：块渲染回原位，而不是堆在文末 */
+  const previewSegments = useMemo(
+    () =>
+      activeNote?.blocks?.length
+        ? splitContentByBlocks(draft, activeNote.blocks)
+        : undefined,
+    [activeNote?.blocks, draft],
+  );
   const canReadNotes = noteAccess?.canReadContent ?? true;
   const canWriteNotes = noteAccess?.canWrite ?? true;
   const localBadge = persistBadge(noteAccess, saving, draft !== savedDraft);
@@ -691,20 +704,42 @@ export default function NotesView(props: NotesViewProps) {
             </div>
           )}
 
+          {(activeNote.modelId || activeNote.reasoningEffort) && (
+            <p className="mt-1.5 text-[11px] text-ink-3 dark:text-ink-3-dark">
+              {activeNote.modelId ? `模型 ${activeNote.modelId}` : '模型未知'}
+              {` · 思考 ${reasoningEffortLabel(activeNote.reasoningEffort)}`}
+            </p>
+          )}
+
           {!canReadNotes ? (
             <p className="mt-3 rounded-[10px] border border-line dark:border-line-dark p-3 text-xs text-ink-2 dark:text-ink-2-dark">
               目录不可用，正文暂不可读取。请在设置页重新授权后重试。
             </p>
           ) : preview ? (
             <div className="mt-3 rounded-[10px] border border-line dark:border-line-dark p-3">
-              <MarkdownPreview
-                markdown={
-                  activeNote.blocks?.length
-                    ? stripBlocksFromContent(draft, activeNote.blocks)
-                    : draft
-                }
-                onSeek={props.onSeek}
-              />
+              {previewSegments ? (
+                previewSegments.map((seg, i) => (
+                  <Fragment key={i}>
+                    {seg.markdown.trim() !== '' && (
+                      <MarkdownPreview markdown={seg.markdown} onSeek={props.onSeek} />
+                    )}
+                    {seg.blocks.length > 0 && (
+                      <div className="my-2">
+                        <VisualBlocks blocks={seg.blocks} onSeek={props.onSeek} />
+                      </div>
+                    )}
+                  </Fragment>
+                ))
+              ) : (
+                <MarkdownPreview
+                  markdown={
+                    activeNote.blocks?.length
+                      ? stripBlocksFromContent(draft, activeNote.blocks)
+                      : draft
+                  }
+                  onSeek={props.onSeek}
+                />
+              )}
             </div>
           ) : (
             <textarea
@@ -718,9 +753,15 @@ export default function NotesView(props: NotesViewProps) {
             />
           )}
 
-          {preview && canReadNotes && activeNote.blocks && activeNote.blocks.length > 0 && (
-            <VisualBlocks blocks={activeNote.blocks} onSeek={props.onSeek} />
-          )}
+          {preview &&
+            canReadNotes &&
+            !previewSegments &&
+            activeNote.blocks &&
+            activeNote.blocks.length > 0 && (
+              <div className="mt-3">
+                <VisualBlocks blocks={activeNote.blocks} onSeek={props.onSeek} />
+              </div>
+            )}
 
           <p className="mt-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
             {!canWriteNotes

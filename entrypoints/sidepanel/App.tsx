@@ -70,7 +70,11 @@ import {
 } from '../../lib/messages';
 import type { TargetSyncRow } from '../../lib/connectors';
 import type { Completeness } from '../../lib/chat';
-import type { ReasoningEffort } from '../../lib/llm';
+import {
+  effortFromModelId,
+  reasoningEffortLabel,
+  type ReasoningEffort,
+} from '../../lib/llm';
 import { hasQaSection, mergeCourseIntoNote } from '../../lib/chat';
 import {
   analysisToMarkdown,
@@ -153,7 +157,10 @@ interface AnalysisView {
   result: AnalysisResult | null;
   resultId: VideoIdentity | null;
   cached: boolean;
+  /** 产出该结果的模型（含服务地址；缓存行的 modelId 可能带 #r= 后缀） */
   cachedModel: string;
+  /** 产出该结果时的思考程度；空 = 跟随模型配置 */
+  cachedEffort: ReasoningEffort | '';
   subtitleSource: SubtitleSource | null;
   error: string;
   progress: ProgressState;
@@ -165,6 +172,7 @@ const EMPTY_VIEW: AnalysisView = {
   resultId: null,
   cached: false,
   cachedModel: '',
+  cachedEffort: '',
   subtitleSource: null,
   error: '',
   progress: { text: '', streamText: '', pct: 0 },
@@ -263,7 +271,16 @@ export default function App() {
   const currentKey = ctx && style ? viewKeyOf(ctx, style) : null;
   const view = (currentKey && views[currentKey]) || EMPTY_VIEW;
   const status: Status = !ctxProbed ? 'loading' : !ctx ? 'no-video' : view.status;
-  const { result, resultId, cached, cachedModel, subtitleSource, error, progress } = view;
+  const {
+    result,
+    resultId,
+    cached,
+    cachedModel,
+    cachedEffort,
+    subtitleSource,
+    error,
+    progress,
+  } = view;
 
   const patchAt = useCallback(
     (key: string | null, fn: (v: AnalysisView) => AnalysisView) => {
@@ -356,9 +373,18 @@ export default function App() {
             resultId: { bvid: c.bvid, cid: c.cid, p: c.p },
             cached: true,
             cachedModel: row.modelId,
+            cachedEffort: row.reasoningEffort ?? effortFromModelId(row.modelId) ?? '',
           };
         }
-        return { ...v, status: 'ready', result: null, resultId: null, cached: false, cachedModel: '' };
+        return {
+          ...v,
+          status: 'ready',
+          result: null,
+          resultId: null,
+          cached: false,
+          cachedModel: '',
+          cachedEffort: '',
+        };
       });
     })();
     return () => {
@@ -419,6 +445,7 @@ export default function App() {
     const setVResultId = updater<VideoIdentity | null>(key, 'resultId');
     const setVCached = updater<boolean>(key, 'cached');
     const setVCachedModel = updater<string>(key, 'cachedModel');
+    const setVCachedEffort = updater<ReasoningEffort | ''>(key, 'cachedEffort');
     const setVSubtitleSource = updater<SubtitleSource | null>(key, 'subtitleSource');
     const setVError = updater<string>(key, 'error');
     const setVProgress = updater<ProgressState>(key, 'progress');
@@ -472,6 +499,8 @@ export default function App() {
         case 'done':
           captureResultId(e);
           setVSubtitleSource(e.subtitleSource ?? null);
+          setVCachedModel(e.modelId ?? '');
+          setVCachedEffort(e.reasoningEffort ?? effortFromModelId(e.modelId) ?? '');
           setVResult(e.result);
           setVStatus('done');
           close();
@@ -479,6 +508,8 @@ export default function App() {
         case 'done-cached':
           captureResultId(e);
           setVSubtitleSource(e.subtitleSource ?? null);
+          setVCachedModel(e.modelId ?? '');
+          setVCachedEffort(e.reasoningEffort ?? '');
           setVResult(e.result);
           setVCached(true);
           setVStatus('done');
@@ -1297,6 +1328,9 @@ export default function App() {
       generatedAt: new Date(),
     });
     const blocks = r.sections.flatMap((sec) => sec.blocks ?? []);
+    // 溯源：笔记文件 frontmatter 记录产出它的模型与思考程度（缓存行的 modelId 带 #r= 后缀）
+    const provenanceModel = cachedModel.replace(/#r=(?:none|low|medium|high|max)$/, '');
+    const provenanceEffort = cachedEffort || undefined;
     const title = `${c.title}${part}`;
     const partTitle = c.pages.length > 1 ? c.pages[c.p - 1]?.part : c.title;
     // 同一视频同一分P同一风格只允许一份笔记：已存在就合并，换风格则新建一份。
@@ -1313,7 +1347,14 @@ export default function App() {
       try {
         const saved = await noteStore.save(
           existing.noteKey,
-          { contentMd: finalMd, blocks, style, title },
+          {
+            contentMd: finalMd,
+            blocks,
+            style,
+            title,
+            ...(provenanceModel ? { modelId: provenanceModel } : {}),
+            ...(provenanceEffort ? { reasoningEffort: provenanceEffort } : {}),
+          },
           {
             expectedRev: existing.rev,
             ...(existing.contentHash !== undefined
@@ -1375,6 +1416,8 @@ export default function App() {
           owner: c.owner,
           ...(c.cover ? { cover: c.cover } : {}),
           duration: c.pages[c.p - 1]?.duration ?? c.duration,
+          ...(provenanceModel ? { modelId: provenanceModel } : {}),
+          ...(provenanceEffort ? { reasoningEffort: provenanceEffort } : {}),
         });
         noteKey = created.noteKey;
         noteRev = created.rev;
@@ -1710,23 +1753,42 @@ export default function App() {
             </div>
 
             {status !== 'analyzing' && (
-              <div className="mt-3 flex items-center justify-between gap-2">
-                <span className="text-xs text-ink-2 dark:text-ink-2-dark">思考程度</span>
-                <select
-                  value={reasoningEffort}
-                  onChange={(e) =>
-                    switchReasoningEffort(e.target.value as ReasoningEffort | '')
-                  }
-                  title="覆盖模型配置的 reasoning_effort，同时作用于课程分析与对话"
-                  className="cursor-pointer rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-1.5 py-1 text-xs text-ink-2 dark:text-ink-2-dark outline-none"
-                >
-                  <option value="">跟随模型配置</option>
-                  <option value="none">关闭思考</option>
-                  <option value="low">低</option>
-                  <option value="medium">中</option>
-                  <option value="high">高</option>
-                  <option value="max">最大</option>
-                </select>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                {status !== 'done' && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-ink-2 dark:text-ink-2-dark">笔记风格</span>
+                    <select
+                      value={style}
+                      onChange={(e) => switchStyle(e.target.value as NoteStyle)}
+                      title="切换笔记风格（各自缓存，不覆盖）"
+                      className="cursor-pointer rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-1.5 py-1 text-xs text-ink-2 dark:text-ink-2-dark outline-none"
+                    >
+                      {NOTE_STYLES.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-ink-2 dark:text-ink-2-dark">思考程度</span>
+                  <select
+                    value={reasoningEffort}
+                    onChange={(e) =>
+                      switchReasoningEffort(e.target.value as ReasoningEffort | '')
+                    }
+                    title="覆盖模型配置的 reasoning_effort，同时作用于课程分析与对话"
+                    className="cursor-pointer rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-1.5 py-1 text-xs text-ink-2 dark:text-ink-2-dark outline-none"
+                  >
+                    <option value="">跟随模型配置</option>
+                    <option value="none">关闭思考</option>
+                    <option value="low">低</option>
+                    <option value="medium">中</option>
+                    <option value="high">高</option>
+                    <option value="max">最大</option>
+                  </select>
+                </div>
               </div>
             )}
 
@@ -1833,9 +1895,10 @@ export default function App() {
                 <CircleCheckBigIcon size={14} className="shrink-0 text-emerald-500" />
                 <span className="truncate">
                   {cached ? '缓存结果' : '分析完成'}
-                  {cached && cachedModel
+                  {cachedModel
                     ? ` · ${cachedModel.replace(/#r=(?:none|low|medium|high|max)$/, '')}`
                     : ''}
+                  {cachedEffort ? ` · 思考 ${reasoningEffortLabel(cachedEffort)}` : ''}
                   {result.tokenUsage && ` · 输入约 ${result.tokenUsage.estimatedInput} tokens`}
                 </span>
                 {subtitleSource === 'stt' && <Badge tone="neutral">字幕为 AI 转写</Badge>}
@@ -1927,7 +1990,9 @@ export default function App() {
                       ))}
                     </ul>
                     {s.blocks && s.blocks.length > 0 && (
-                      <VisualBlocks blocks={s.blocks} onSeek={seek} />
+                      <div className="mt-3 border-t border-line dark:border-line-dark pt-3">
+                        <VisualBlocks blocks={s.blocks} onSeek={seek} />
+                      </div>
                     )}
                   </Card>
                 ))}
