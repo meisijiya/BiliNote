@@ -153,15 +153,15 @@ export function SectionTitle(props: {
   aside?: ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-2 mb-2.5">
-      <span className="text-brand-500 dark:text-brand-300 [&>svg]:w-4 [&>svg]:h-4">
+    <div className="flex items-center gap-2 mb-3">
+      <span className="text-brand-500 dark:text-brand-300 [&>svg]:w-[18px] [&>svg]:h-[18px]">
         {props.icon}
       </span>
-      <h3 className="text-[15px] font-medium tracking-tight text-ink dark:text-ink-dark flex-1 min-w-0 truncate">
+      <h3 className="text-[16px] font-semibold tracking-tight text-ink dark:text-ink-dark flex-1 min-w-0 truncate">
         {props.title}
       </h3>
       {props.aside && (
-        <span className="shrink-0 text-xs text-ink-2 dark:text-ink-2-dark">{props.aside}</span>
+        <span className="shrink-0 text-[12px] text-ink-2 dark:text-ink-2-dark">{props.aside}</span>
       )}
     </div>
   );

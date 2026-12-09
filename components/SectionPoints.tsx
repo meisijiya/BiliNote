@@ -25,14 +25,14 @@ export default function SectionPoints(props: {
   }
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3 text-[14px] leading-[1.75]">
       {groups.map((group, i) =>
         group.block ? (
           <VisualBlocks key={i} blocks={group.block} onSeek={props.onSeek} />
         ) : (
           <ul
             key={i}
-            className="list-disc space-y-1 pl-5 marker:text-ink-3 dark:marker:text-ink-3-dark text-ink-2 dark:text-ink-2-dark"
+            className="list-disc space-y-1.5 pl-5 marker:text-ink-3 dark:marker:text-ink-3-dark text-ink-2 dark:text-ink-2-dark"
           >
             {group.points.map((p, j) => (
               <li key={j}>
