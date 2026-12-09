@@ -72,6 +72,7 @@ import type { TargetSyncRow } from '../../lib/connectors';
 import type { Completeness } from '../../lib/chat';
 import {
   effortFromModelId,
+  REASONING_EFFORT_OPTIONS,
   reasoningEffortLabel,
   type ReasoningEffort,
 } from '../../lib/llm';
@@ -84,7 +85,6 @@ import {
   type NoteStyle,
   type VideoIdentity,
 } from '../../lib/summarize';
-import VisualBlocks from '../../components/VisualBlocks';
 import RichText from '../../components/RichText';
 import SectionPoints from '../../components/SectionPoints';
 
@@ -510,7 +510,7 @@ export default function App() {
           captureResultId(e);
           setVSubtitleSource(e.subtitleSource ?? null);
           setVCachedModel(e.modelId ?? '');
-          setVCachedEffort(e.reasoningEffort ?? '');
+          setVCachedEffort(e.reasoningEffort ?? effortFromModelId(e.modelId) ?? '');
           setVResult(e.result);
           setVCached(true);
           setVStatus('done');
@@ -544,6 +544,7 @@ export default function App() {
                 resultId: { bvid: c.bvid, cid: c.cid, p: c.p },
                 cached: true,
                 cachedModel: row.modelId,
+                cachedEffort: row.reasoningEffort ?? effortFromModelId(row.modelId) ?? '',
               }));
             }
           });
@@ -593,6 +594,8 @@ export default function App() {
                       resultId: { bvid: c.bvid, cid: c.cid, p: c.p },
                       cached: true,
                       cachedModel: row.modelId,
+                      cachedEffort:
+                        row.reasoningEffort ?? effortFromModelId(row.modelId) ?? '',
                     },
               );
             });
@@ -1385,7 +1388,14 @@ export default function App() {
           finalMd = mergeCourseIntoNote(base.contentMd, courseMd);
           const saved = await noteStore.save(
             existing.noteKey,
-            { contentMd: finalMd, blocks, style, title },
+            {
+              contentMd: finalMd,
+              blocks,
+              style,
+              title,
+              ...(provenanceModel ? { modelId: provenanceModel } : {}),
+              ...(provenanceEffort ? { reasoningEffort: provenanceEffort } : {}),
+            },
             {
               expectedRev: base.rev,
               ...(base.contentHash !== undefined
@@ -1786,11 +1796,11 @@ export default function App() {
                     className="cursor-pointer rounded-lg border border-line-2 dark:border-line-2-dark bg-card dark:bg-card-dark px-1.5 py-1 text-xs text-ink-2 dark:text-ink-2-dark outline-none"
                   >
                     <option value="">跟随模型配置</option>
-                    <option value="none">关闭思考</option>
-                    <option value="low">低</option>
-                    <option value="medium">中</option>
-                    <option value="high">高</option>
-                    <option value="max">最大</option>
+                    {REASONING_EFFORT_OPTIONS.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1978,7 +1988,7 @@ export default function App() {
                       title={s.title}
                       aside={
                         <span className="flex items-center gap-1.5">
-                          <TimestampLink seconds={s.start} onSeek={seek} />
+                          <TimestampLink seconds={s.start} onSeek={seek} size="md" />
                           <span className="text-ink-3 dark:text-ink-3-dark">-</span>
                           <span className="font-mono text-[12px] font-medium tnum text-ink-2 dark:text-ink-2-dark">
                             {formatTimestamp(s.end)}

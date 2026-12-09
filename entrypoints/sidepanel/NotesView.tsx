@@ -206,6 +206,42 @@ function NoteCover({ url }: { url?: string }) {
 }
 
 /**
+ * 草稿冲突的处理面板：详情页与列表页共用。
+ * 列表页也要能渲染：切换视频时旧笔记不在新列表里，但草稿仍需可落盘/丢弃。
+ */
+function ConflictPanel(props: {
+  saving: boolean;
+  canWriteNotes: boolean;
+  onReload: () => void;
+  onOverwrite: () => void;
+}) {
+  return (
+    <div className="mt-2 space-y-2 rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+      <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+        <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+        <span>
+          笔记文件已被外部修改，当前草稿尚未保存。重新加载会以文件为准、
+          丢弃未保存的修改；覆盖会把外部版本存入 .history/。
+        </span>
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="primary" size="sm" disabled={props.saving} onClick={props.onReload}>
+          重新加载文件
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={props.saving || !props.canWriteNotes}
+          onClick={props.onOverwrite}
+        >
+          {props.saving ? '覆盖中…' : '用我的版本覆盖'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
  * 笔记页内联的目录恢复入口：未绑定 / 目录不可用时直接重新选择目录，
  * 选完扫描已有笔记文件并重建索引；失败原因原样展示。
  */
@@ -555,33 +591,12 @@ export default function NotesView(props: NotesViewProps) {
           )}
 
           {noteConflict && (
-            <div className="mt-2 space-y-2 rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-2">
-              <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
-                <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
-                <span>
-                  笔记文件已被外部修改，当前草稿尚未保存。重新加载会以文件为准、
-                  丢弃未保存的修改；覆盖会把外部版本存入 .history/。
-                </span>
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={saving}
-                  onClick={() => props.onReload()}
-                >
-                  重新加载文件
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={saving || !canWriteNotes}
-                  onClick={props.onOverwrite}
-                >
-                  {saving ? '覆盖中…' : '用我的版本覆盖'}
-                </Button>
-              </div>
-            </div>
+            <ConflictPanel
+              saving={saving}
+              canWriteNotes={canWriteNotes}
+              onReload={() => props.onReload()}
+              onOverwrite={props.onOverwrite}
+            />
           )}
 
           {indexStale && !noteConflict && (
@@ -796,6 +811,15 @@ export default function NotesView(props: NotesViewProps) {
 
           {noteNotice && (
             <NoticeBanner text={noteNotice} className="mb-2" onDismiss={onDismissNotice} />
+          )}
+
+          {noteConflict && !activeNote && (
+            <ConflictPanel
+              saving={saving}
+              canWriteNotes={canWriteNotes}
+              onReload={() => props.onReload()}
+              onOverwrite={props.onOverwrite}
+            />
           )}
 
           {noteAccess && (

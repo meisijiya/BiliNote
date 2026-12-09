@@ -16,6 +16,13 @@ export function reasoningEffortLabel(effort: ReasoningEffort | '' | undefined): 
 }
 
 /** 旧缓存行只有 modelId 里的 `#r=` 后缀：据此还原思考程度，缺省 undefined */
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return (
+    typeof value === 'string' &&
+    REASONING_EFFORT_OPTIONS.some((option) => option.id === value)
+  );
+}
+
 export function effortFromModelId(modelId: string | undefined): ReasoningEffort | undefined {
   const match = /#r=(none|low|medium|high|max)$/.exec(modelId ?? '');
   return match ? (match[1] as ReasoningEffort) : undefined;

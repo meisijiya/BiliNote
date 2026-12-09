@@ -553,6 +553,10 @@ function mergeMeta(
   if (cover !== undefined) merged.cover = cover;
   const duration = 'duration' in patch ? patch.duration : current?.duration;
   if (duration !== undefined) merged.duration = duration;
+  const modelId = 'modelId' in patch ? patch.modelId : current?.modelId;
+  if (modelId !== undefined) merged.modelId = modelId;
+  const effort = 'reasoningEffort' in patch ? patch.reasoningEffort : current?.reasoningEffort;
+  if (effort !== undefined) merged.reasoningEffort = effort;
   return merged;
 }
 

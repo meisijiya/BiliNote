@@ -26,6 +26,44 @@ const blocks: VisualBlock[] = [
   { type: 'steps', items: ['一', '二'] },
 ];
 
+describe('溯源键与旧文件兼容', () => {
+  const legacyMeta = {
+    noteKey: 'BV1-2-standard',
+    bvid: 'BV1',
+    cid: 2,
+    style: 'standard' as const,
+    title: 't',
+    template: 'blank' as const,
+    source: 'manual' as const,
+    createdAt: 1,
+    updatedAt: 2,
+    rev: 1,
+  };
+
+  it('无溯源键的旧文件摘要与加键前一致（避免旧笔记每次保存都判冲突）', () => {
+    // 该值由「不含 modelId/reasoningEffort 的键集」序列化得出，即 3880f08 之前写入的
+    // 笔记文件保存的 contentHash；新代码必须复现，否则旧笔记保存会被误判外部改动。
+    expect(computeContentHash({ meta: legacyMeta, body: 'x' })).toBe(
+      'e3c9ed1a71553b1547196d009aef3bee7297c799ffdfc522f856121628712425',
+    );
+  });
+
+  it('写入溯源键后摘要改变，改值也改变', () => {
+    const base = computeContentHash({ meta: legacyMeta, body: 'x' });
+    const withModel = computeContentHash({
+      meta: { ...legacyMeta, modelId: 'svc/m@https://api.x' },
+      body: 'x',
+    });
+    const withEffort = computeContentHash({
+      meta: { ...legacyMeta, reasoningEffort: 'high' },
+      body: 'x',
+    });
+    expect(withModel).not.toBe(base);
+    expect(withEffort).not.toBe(base);
+    expect(withModel).not.toBe(withEffort);
+  });
+});
+
 function hashOf(
   overrides: Partial<NoteFrontmatterMeta> = {},
   body = '# 正文',

@@ -10,6 +10,7 @@
  */
 import { isNoteStyle, type NoteStyle } from '../summarize/style';
 import type { ReasoningEffort } from '../llm/client';
+import { isReasoningEffort } from '../llm/effort';
 import type { NoteSource, NoteTemplate } from './types';
 
 /** 插件维护的 frontmatter 键（顺序即新建文件的写入顺序） */
@@ -80,16 +81,7 @@ export interface NoteFileDocument {
 const PLUGIN_KEYS = new Set<string>(NOTE_FRONTMATTER_KEYS);
 const TEMPLATES: ReadonlySet<string> = new Set<NoteTemplate>(['study', 'work', 'blank']);
 const SOURCES: ReadonlySet<string> = new Set<NoteSource>(['ai', 'manual', 'mixed']);
-const EFFORTS: ReadonlySet<string> = new Set<ReasoningEffort>([
-  'none',
-  'low',
-  'medium',
-  'high',
-  'max',
-]);
-function isReasoningEffort(value: string | undefined): value is ReasoningEffort {
-  return value !== undefined && EFFORTS.has(value);
-}
+
 const ENTRY_LINE = /^([A-Za-z0-9_.-]+):(.*)$/;
 const NEEDS_QUOTE =
   /[\n\r\t]|^[\s"'#&*!|>%@`[\]{},-]|: | #|^(?:true|false|null|~|-?\d+(?:\.\d+)?)$/i;
