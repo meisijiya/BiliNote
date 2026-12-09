@@ -1,7 +1,11 @@
 // 历史目录归一：旧键目录并入 canonical，去重/保留上限/幂等
 import { describe, expect, it } from 'vitest';
 import { createFileService } from '../lib/notes/fileService';
-import { normalizeHistoryDirectories } from '../lib/notes/historyMigration';
+import {
+  findHistoryConflicts,
+  normalizeHistoryDirectories,
+  resolveHistoryConflict,
+} from '../lib/notes/historyMigration';
 import { fakeDirectoryHandle, type FakeDirectoryHandle } from './fakeDirectoryHandle';
 
 function historyDir(name: string, files: Record<string, string>): FakeDirectoryHandle {
@@ -91,7 +95,7 @@ describe('normalizeHistoryDirectories', () => {
     });
     await normalizeHistoryDirectories(files);
     const again = await normalizeHistoryDirectories(files);
-    expect(again).toEqual({ merged: 0, skipped: 0, pruned: 0, removedDirs: 0 });
+    expect(again).toEqual({ merged: 0, skipped: 0, pruned: 0, removedDirs: 0, conflicts: [] });
   });
 
   it('没有 .history/ 时静默返回', async () => {
@@ -102,6 +106,68 @@ describe('normalizeHistoryDirectories', () => {
       skipped: 0,
       pruned: 0,
       removedDirs: 0,
+      conflicts: [],
     });
+  });
+});
+
+describe('历史版本冲突检测与处理', () => {
+  function conflicting() {
+    return setup({
+      'BV1a-100-exam': historyDir('BV1a-100-exam', {
+        '700-3.md': 'legacy text',
+        '700-3.blocks.json': '{"version":1,"blocks":[{"type":"callout","body":"legacy"}]}',
+      }),
+      'BV1a-100': historyDir('BV1a-100', { '700-3.md': 'canonical text' }),
+    });
+  }
+
+  it('findHistoryConflicts 返回同名不同内容的两份', async () => {
+    const { files } = conflicting();
+
+    const conflicts = await findHistoryConflicts(files);
+
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]).toMatchObject({
+      noteKey: 'BV1a-100',
+      name: '700-3.md',
+      canonicalText: 'canonical text',
+      legacyText: 'legacy text',
+    });
+    expect(conflicts[0]!.legacyPath).toEqual(['.history', 'BV1a-100-exam', '700-3.md']);
+  });
+
+  it('保留当前：删旧副本与 sidecar，旧目录删除', async () => {
+    const { files, history } = conflicting();
+    const [conflict] = await findHistoryConflicts(files);
+
+    const result = await resolveHistoryConflict(files, conflict!, 'keep-canonical');
+
+    expect(result.removedLegacyDir).toBe(true);
+    expect(history.children.has('BV1a-100-exam')).toBe(false);
+    expect(names(history, 'BV1a-100')).toEqual(['700-3.md']);
+    expect(history.children.get('BV1a-100')!.files.get('700-3.md')!.content).toBe(
+      'canonical text',
+    );
+  });
+
+  it('用旧副本覆盖：canonical 内容与 sidecar 都换成旧副本，旧目录删除', async () => {
+    const { files, history } = conflicting();
+    const [conflict] = await findHistoryConflicts(files);
+
+    const result = await resolveHistoryConflict(files, conflict!, 'keep-legacy');
+
+    expect(result.removedLegacyDir).toBe(true);
+    expect(history.children.has('BV1a-100-exam')).toBe(false);
+    const dir = history.children.get('BV1a-100')!;
+    expect(dir.files.get('700-3.md')!.content).toBe('legacy text');
+    expect(dir.files.get('700-3.blocks.json')!.content).toContain('legacy');
+  });
+
+  it('处理完冲突后再检测为零', async () => {
+    const { files } = conflicting();
+    const [conflict] = await findHistoryConflicts(files);
+    await resolveHistoryConflict(files, conflict!, 'keep-legacy');
+    expect(await findHistoryConflicts(files)).toEqual([]);
   });
 });

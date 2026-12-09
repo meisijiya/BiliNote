@@ -27,7 +27,24 @@ export interface HistoryMigrationReport {
   pruned: number;
   /** 搬空并删除的旧目录数 */
   removedDirs: number;
+  /** 需要用户决定保留哪一份的版本冲突 */
+  conflicts: HistoryConflict[];
 }
+
+/** 同名历史版本在两处内容不同：保留双份，等待用户选择 */
+export interface HistoryConflict {
+  noteKey: string;
+  /** 版本文件名 `<timestamp>-<rev>.md` */
+  name: string;
+  /** canonical 目录里的现有版本 */
+  canonicalPath: string[];
+  canonicalText: string;
+  /** 旧键目录里的副本 */
+  legacyPath: string[];
+  legacyText: string;
+}
+
+export type HistoryConflictChoice = 'keep-canonical' | 'keep-legacy';
 
 type HistoryFiles = Pick<FileService, 'listDirectory' | 'readText' | 'writeText' | 'remove'>;
 
@@ -57,7 +74,13 @@ export async function normalizeHistoryDirectories(
   options: { keep?: number } = {},
 ): Promise<HistoryMigrationReport> {
   const keep = options.keep ?? HISTORY_KEEP;
-  const report: HistoryMigrationReport = { merged: 0, skipped: 0, pruned: 0, removedDirs: 0 };
+  const report: HistoryMigrationReport = {
+    merged: 0,
+    skipped: 0,
+    pruned: 0,
+    removedDirs: 0,
+    conflicts: [],
+  };
 
   let rootEntries;
   try {
@@ -107,8 +130,16 @@ export async function normalizeHistoryDirectories(
             await removeOptional(files, sourceMain);
             await removeOptional(files, sourceBlocks);
           } else {
-            // 同名不同内容：保留两边，交给用户/后续人工处理，不静默丢数据
+            // 同名不同内容：保留两边，交给用户选择，不静默丢数据
             report.skipped += 1;
+            report.conflicts.push({
+              noteKey,
+              name,
+              canonicalPath: targetMain,
+              canonicalText: existingMain,
+              legacyPath: sourceMain,
+              legacyText: text,
+            });
             continue;
           }
         } else {
@@ -141,4 +172,48 @@ export async function normalizeHistoryDirectories(
   }
 
   return report;
+}
+
+
+/** 找出需要用户决定的历史版本冲突（不修改文件） */
+export async function findHistoryConflicts(files: HistoryFiles): Promise<HistoryConflict[]> {
+  const report = await normalizeHistoryDirectories(files, { keep: HISTORY_KEEP });
+  return report.conflicts;
+}
+
+async function removeEmptyDir(files: HistoryFiles, dir: string[]): Promise<boolean> {
+  try {
+    const entries = await files.listDirectory(dir, { depth: 1 });
+    if (entries.length > 0) return false;
+    await files.remove(dir, { recursive: true });
+    return true;
+  } catch (error) {
+    if (isNotFound(error)) return false;
+    throw error;
+  }
+}
+
+/**
+ * 处理一条历史冲突：保留 canonical 现有版本（删旧副本），或用旧副本覆盖。
+ * 操作后若旧目录已空则删除；返回是否删除了旧目录。
+ */
+export async function resolveHistoryConflict(
+  files: HistoryFiles,
+  conflict: HistoryConflict,
+  choice: HistoryConflictChoice,
+): Promise<{ removedLegacyDir: boolean }> {
+  const legacyDir = conflict.legacyPath.slice(0, -1);
+  const legacyBlocks = [...legacyDir, historyBlocksName(conflict.name)];
+  const canonicalBlocks = [...conflict.canonicalPath.slice(0, -1), historyBlocksName(conflict.name)];
+
+  if (choice === 'keep-legacy') {
+    await files.writeText(conflict.canonicalPath, conflict.legacyText);
+    const blocks = await readOptional(files, legacyBlocks);
+    if (blocks !== undefined) await files.writeText(canonicalBlocks, blocks);
+    else await removeOptional(files, canonicalBlocks);
+  }
+
+  await removeOptional(files, conflict.legacyPath);
+  await removeOptional(files, legacyBlocks);
+  return { removedLegacyDir: await removeEmptyDir(files, legacyDir) };
 }
