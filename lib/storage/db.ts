@@ -9,6 +9,7 @@ import { browser } from 'wxt/browser';
 import type { Cue, VideoPage } from '../bilibili/types';
 import type { AnalysisResult, VisualBlock } from '../summarize/types';
 import type { NoteStyle } from '../summarize/style';
+import type { ReasoningEffort } from '../llm/client';
 import type { ChatSession, ChatTopic, ChatTurn } from '../chat/types';
 
 export interface VideoRow {
@@ -43,6 +44,8 @@ export interface SummaryRow {
   modelId: string;
   /** 笔记风格（旧行在 v5 迁移时补 'standard'） */
   style?: NoteStyle;
+  /** 生成该缓存时的思考程度；缺省 = 跟随模型配置（旧行无此字段） */
+  reasoningEffort?: ReasoningEffort;
   result: AnalysisResult;
   createdAt: number;
 }
@@ -111,6 +114,10 @@ export interface NoteIndexRow {
   owner?: string;
   cover?: string;
   duration?: number;
+  /** 生成笔记的模型（profile 名 / 模型 @ 服务地址） */
+  modelId?: string;
+  /** 生成笔记时的思考程度；缺省 = 跟随模型配置 */
+  reasoningEffort?: ReasoningEffort;
   template: 'study' | 'work' | 'blank';
   source: 'ai' | 'manual' | 'mixed';
   createdAt: number;

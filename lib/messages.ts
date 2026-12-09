@@ -126,13 +126,21 @@ export type AnalyzePortEvent =
       /** 仅 download 阶段携带（0–100）；其余阶段为不定进度 */
       percent?: number;
     } & AnalyzeEventScope)
-  | ({ type: 'done'; result: AnalysisResult; subtitleSource?: SubtitleSource } & AnalyzeEventScope)
+  | ({
+      type: 'done';
+      result: AnalysisResult;
+      subtitleSource?: SubtitleSource;
+      modelId?: string;
+      reasoningEffort?: ReasoningEffort;
+    } & AnalyzeEventScope)
   | ({ type: 'error'; message: string } & AnalyzeEventScope)
   | ({ type: 'no-subtitle' } & AnalyzeEventScope)
   | ({
       type: 'done-cached';
       result: AnalysisResult;
       subtitleSource?: SubtitleSource;
+      modelId?: string;
+      reasoningEffort?: ReasoningEffort;
     } & AnalyzeEventScope)
   /**
    * attach 没命中：任务已在「面板探测到有 job」与「发出 attach」之间结束

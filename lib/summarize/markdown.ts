@@ -104,6 +104,59 @@ export function blocksToMarkdown(blocks: VisualBlock[]): string {
   return lines.join('\n').trim() + '\n';
 }
 
+/** 穿插渲染的一段：markdown 正文 + 紧跟其后的可视化块 */
+export interface NoteContentSegment {
+  markdown: string;
+  blocks: VisualBlock[];
+}
+
+/**
+ * 把正文按可视化块出现的位置切成「正文 → 块 → 正文」的段，供笔记页把
+ * VisualBlocks 渲染回原位（块文本本身在 Markdown 里，预览时需要移除再替换）。
+ * 任一区块找不到完整片段时返回 undefined，调用方回落到旧的整体剥离渲染。
+ */
+export function splitContentByBlocks(
+  contentMd: string,
+  blocks: VisualBlock[],
+): NoteContentSegment[] | undefined {
+  if (blocks.length === 0) return undefined;
+  const lines = contentMd.split('\n');
+  const segments: NoteContentSegment[] = [];
+  let mdStart = 0;
+  let cursor = 0;
+  for (const block of blocks) {
+    const target = blockLines(block)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (target.length === 0) return undefined;
+    let found = -1;
+    let foundEnd = -1;
+    for (let i = cursor; i < lines.length; i++) {
+      if (lines[i].trim() !== target[0]) continue;
+      let j = 1;
+      let end = i;
+      for (let k = i + 1; k < lines.length && j < target.length; k++) {
+        const line = lines[k].trim();
+        if (!line) continue;
+        if (line !== target[j]) break;
+        j += 1;
+        end = k;
+      }
+      if (j === target.length) {
+        found = i;
+        foundEnd = end;
+        break;
+      }
+    }
+    if (found < 0) return undefined;
+    segments.push({ markdown: lines.slice(mdStart, found).join('\n'), blocks: [block] });
+    mdStart = foundEnd + 1;
+    cursor = foundEnd + 1;
+  }
+  segments.push({ markdown: lines.slice(mdStart).join('\n'), blocks: [] });
+  return segments;
+}
+
 /**
  * 旧笔记迁移：v0.2.0 之前的 contentMd 里内联了块文本，展示时按块内容逐行移除，
  * 避免同一批块被 Markdown 与 VisualBlocks 渲染两次。找不到完整片段就保持原样。
@@ -170,6 +223,9 @@ export function analysisToMarkdown(result: AnalysisResult, meta?: NoteMeta): str
       for (const p of s.points) {
         lines.push(`- ${p}`);
       }
+      // 可视化块紧跟所属分段：笔记正文与课程页一样按内容位置穿插，
+      // 不再统一堆到文末；阅读器（Obsidian）也能直接看到块内容。
+      for (const b of s.blocks ?? []) lines.push(...blockLines(b));
       lines.push('');
     }
   }

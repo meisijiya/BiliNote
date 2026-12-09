@@ -1015,6 +1015,10 @@ function launchJob(job: AnalysisJob): void {
             type: 'done-cached',
             result: cached.result,
             subtitleSource: sub?.source,
+            modelId: cached.modelId,
+            ...(cached.reasoningEffort
+              ? { reasoningEffort: cached.reasoningEffort }
+              : {}),
             ...scope,
           });
           return;
@@ -1185,6 +1189,7 @@ function launchJob(job: AnalysisJob): void {
           cid,
           modelId,
           style: style as NoteStyle,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
           result,
           createdAt: Date.now(),
         });
@@ -1205,7 +1210,14 @@ function launchJob(job: AnalysisJob): void {
       }
       // 结果已落库：检查点可以清了
       void clearAnalysisChunks(raw.bvid, cid);
-      emitScoped({ type: 'done', result, subtitleSource, ...scope });
+      emitScoped({
+        type: 'done',
+        result,
+        subtitleSource,
+        modelId,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...scope,
+      });
     } catch (e) {
       emitScoped({ type: 'error', message: errorMessage(e), ...scope });
     } finally {

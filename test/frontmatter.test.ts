@@ -198,6 +198,35 @@ describe('updateNoteMeta 保留未知键', () => {
   });
 });
 
+describe('笔记溯源元数据', () => {
+  it('modelId 与 reasoningEffort 往返，未知键仍原样保留', () => {
+    const doc = parseNoteFile(
+      ['---', 'noteKey: BV1a-100-standard', 'bvid: BV1a', 'cid: 100', 'custom: keep-me', '---', '', '# 正文'].join('\n'),
+    )!;
+    const text = serializeNoteFile(
+      updateNoteMeta(doc, {
+        ...baseMeta,
+        modelId: '我的服务/gpt-4o@https://api.example.com',
+        reasoningEffort: 'high',
+      }),
+    );
+    const parsed = parseNoteFile(text)!;
+    expect(readNoteMeta(parsed)).toMatchObject({
+      modelId: '我的服务/gpt-4o@https://api.example.com',
+      reasoningEffort: 'high',
+    });
+    expect(parsed.entries.find((e) => e.key === 'custom')?.lines[0]).toContain('keep-me');
+  });
+
+  it('非法的 reasoningEffort 不写回，缺失时按缺省处理', () => {
+    const text = serializeNoteFile(updateNoteMeta({ entries: [], body: 'x' }, baseMeta));
+    const parsed = parseNoteFile(text)!;
+    const meta = readNoteMeta(parsed)!;
+    expect(meta.modelId).toBeUndefined();
+    expect(meta.reasoningEffort).toBeUndefined();
+  });
+});
+
 // 供其他测试复用的最小合法文件（避免重复字面量）
 export function sampleNoteFile(meta: Partial<NoteFrontmatterMeta> = {}, body = '# 正文') {
   return fileOf({ ...baseMeta, ...meta }, body);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   analysisToMarkdown,
   blocksToMarkdown,
+  splitContentByBlocks,
   stripBlocksFromContent,
   syncMarkdown,
   type AnalysisResult,
@@ -116,7 +117,7 @@ describe('analysisToMarkdown 可视化块导出安全', () => {
     expect(md).toContain('````');
   });
 
-  it('正文不再包含可视化块，块只存在 NoteRow.blocks（ADR 0002）', () => {
+  it('可视化块穿插在所属分段正文之后，不再堆到文末', () => {
     const md = analysisToMarkdown(
       makeResult({
         sections: [
@@ -131,8 +132,47 @@ describe('analysisToMarkdown 可视化块导出安全', () => {
       }),
     );
     expect(md).toContain('要点');
-    expect(md).not.toContain('记住这一点');
+    expect(md).toContain('记住这一点');
     expect(md).not.toContain('## 可视化块');
+    // 块在分段标题之后、下一个一级章节之前
+    expect(md.indexOf('记住这一点')).toBeGreaterThan(md.indexOf('要点'));
+    expect(md.indexOf('记住这一点')).toBeLessThan(md.indexOf('## 重点'));
+  });
+
+  it('splitContentByBlocks 把内联块切回原位，供 VisualBlocks 渲染', () => {
+    const blocks = [
+      { type: 'callout' as const, title: '结论', body: '记住这一点' },
+      { type: 'steps' as const, title: '步骤', items: ['先装依赖', '再构建'] },
+    ];
+    const md = [
+      '## 分段总结',
+      '',
+      '### S（00:00 - 01:00）',
+      '',
+      '- 要点',
+      '- **结论**：记住这一点',
+      '',
+      '### T（01:00 - 02:00）',
+      '',
+      '- 第二段',
+      '- **步骤**：先装依赖 → 再构建',
+      '',
+      '## 重点 / 难点',
+      '',
+    ].join('\n');
+
+    const segments = splitContentByBlocks(md, blocks);
+    expect(segments).toBeDefined();
+    expect(segments!.map((s) => s.blocks.length)).toEqual([1, 1, 0]);
+    expect(segments![0].markdown).toContain('- 要点');
+    expect(segments![0].markdown).not.toContain('记住这一点');
+    expect(segments![1].markdown).toContain('### T');
+    expect(segments![2].markdown).toContain('## 重点 / 难点');
+  });
+
+  it('块文本找不到时 splitContentByBlocks 返回 undefined（旧笔记回落到整体剥离）', () => {
+    expect(splitContentByBlocks('- 要点\n', [{ type: 'callout', body: '不存在' }])).toBeUndefined();
+    expect(splitContentByBlocks('- 要点\n', [])).toBeUndefined();
   });
 
   it('旧笔记内联块在展示时被移除，避免与 VisualBlocks 重复', () => {

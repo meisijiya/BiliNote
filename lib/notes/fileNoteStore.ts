@@ -84,6 +84,10 @@ function toRecord(
     ...(meta.owner !== undefined ? { owner: meta.owner } : {}),
     ...(meta.cover !== undefined ? { cover: meta.cover } : {}),
     ...(meta.duration !== undefined ? { duration: meta.duration } : {}),
+    ...(meta.modelId !== undefined ? { modelId: meta.modelId } : {}),
+    ...(meta.reasoningEffort !== undefined
+      ? { reasoningEffort: meta.reasoningEffort }
+      : {}),
     template: meta.template,
     source: meta.source,
     // 本地已落盘；dirty 只表示尚未推送到外部知识库
@@ -113,6 +117,10 @@ function metaOnlyRecord(row: NoteIndexRow): NoteRecord {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     contentHash: row.contentHash,
+    ...(row.modelId !== undefined ? { modelId: row.modelId } : {}),
+    ...(row.reasoningEffort !== undefined
+      ? { reasoningEffort: row.reasoningEffort }
+      : {}),
     filePath: row.path,
     contentMd: '',
   };
@@ -269,6 +277,10 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
         ...(input.owner !== undefined ? { owner: input.owner } : {}),
         ...(input.cover !== undefined ? { cover: input.cover } : {}),
         ...(input.duration !== undefined ? { duration: input.duration } : {}),
+        ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+        ...(input.reasoningEffort !== undefined
+          ? { reasoningEffort: input.reasoningEffort }
+          : {}),
         template: input.template ?? 'blank',
         source: input.source ?? 'manual',
         createdAt: timestamp,
@@ -328,6 +340,10 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
         style,
         updatedAt: timestamp,
         ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.modelId !== undefined ? { modelId: patch.modelId } : {}),
+        ...(patch.reasoningEffort !== undefined
+          ? { reasoningEffort: patch.reasoningEffort }
+          : {}),
       };
       // 只给了 expectedRev 时，用索引里的 hash 作为内容基线（与 rev 同时校验）
       const expectedContentHash =

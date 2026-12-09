@@ -21,6 +21,10 @@ export function buildNoteIndexRow(
     ...(meta.owner !== undefined ? { owner: meta.owner } : {}),
     ...(meta.cover !== undefined ? { cover: meta.cover } : {}),
     ...(meta.duration !== undefined ? { duration: meta.duration } : {}),
+    ...(meta.modelId !== undefined ? { modelId: meta.modelId } : {}),
+    ...(meta.reasoningEffort !== undefined
+      ? { reasoningEffort: meta.reasoningEffort }
+      : {}),
     template: meta.template,
     source: meta.source,
     createdAt: meta.createdAt,

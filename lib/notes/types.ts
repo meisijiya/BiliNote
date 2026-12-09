@@ -8,6 +8,7 @@
  * 唯一真实实现是文件化 NoteStore；Dexie 只保留 metadata-only 索引。
  */
 import type { NoteStyle } from '../summarize/style';
+import type { ReasoningEffort } from '../llm/client';
 import type { VisualBlock } from '../summarize/types';
 
 /** 笔记风格缺省值：noteKey 与索引里未显式指定风格时一律按 standard 处理 */
@@ -54,6 +55,10 @@ export interface NoteMeta {
   cover?: string;
   /** 视频时长（秒） */
   duration?: number;
+  /** 生成该笔记的模型（profile 名 / 模型 @ 服务地址） */
+  modelId?: string;
+  /** 生成时的思考程度；缺省 = 跟随模型配置 */
+  reasoningEffort?: ReasoningEffort;
   /** 正文 + 插件 frontmatter 键 + blocks 的摘要，保存 CAS 用 */
   contentHash?: string;
   /** 主笔记文件相对笔记目录的路径段 */
@@ -83,6 +88,9 @@ export interface CreateNoteInput {
   /** 缺省 manual */
   source?: NoteSource;
   blocks?: VisualBlock[];
+  /** 生成该笔记的模型与思考程度（溯源用，可选） */
+  modelId?: string;
+  reasoningEffort?: ReasoningEffort;
   /** 视频标题（文件目录名用；缺省 title） */
   videoTitle?: string;
   /** 分P标题（文件目录/文件名与 frontmatter partTitle 用；缺省 title） */
@@ -97,6 +105,9 @@ export interface NotePatch {
   contentMd?: string;
   blocks?: VisualBlock[];
   style?: NoteStyle;
+  /** 重新生成笔记时更新的溯源字段（不改则沿用文件里的值） */
+  modelId?: string;
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface NoteSaveOptions {
