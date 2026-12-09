@@ -334,6 +334,10 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
         patch.style !== undefined && patch.style !== row.style
           ? makeNoteKey({ bvid: row.bvid, cid: row.cid, style })
           : row.noteKey;
+      // 风格切换会重键：目标风格已有笔记时拒绝，避免覆盖另一份笔记的索引
+      if (nextKey !== row.noteKey && (await index.get(nextKey))) {
+        throw new NoteStoreError('already-exists', `目标风格已有笔记：${nextKey}`);
+      }
       const timestamp = now();
       const metaPatch: Partial<NoteFrontmatterMeta> = {
         noteKey: nextKey,
