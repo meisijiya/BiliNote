@@ -41,6 +41,7 @@ import {
 } from './scan';
 import type { NoteStore } from './types';
 import { collapseLegacyNoteKeys } from './legacyKeys';
+import { normalizeHistoryDirectories } from './historyMigration';
 import { FileServiceError, type FileService } from './fileService';
 
 export type NoteStoreMode = 'file' | 'dexie-preview' | 'index-only';
@@ -120,6 +121,7 @@ export async function rescanNotesDirectory(
   options: { onProgress?(progress: NoteScanProgress): void } = {},
 ): Promise<NotesRescanResult> {
   await collapseLegacyNoteKeys(db.noteIndex);
+  await normalizeHistoryDirectories(panelFileService());
   const scan = await scanNotesDirectory({ files: panelFileService() }, options);
   const { indexed, removed } = await rebuildNoteIndex(db.noteIndex, scan);
   return { scan, indexed, removed };
@@ -157,6 +159,7 @@ export interface ExternalNoteReport {
 export async function detectExternalNotes(): Promise<ExternalNoteReport> {
   await collapseLegacyNoteKeys(db.noteIndex);
   const files = panelFileService();
+  await normalizeHistoryDirectories(files);
   const scan = await scanNotesDirectory({ files });
   const states = detectExternalNoteStates({
     notes: flattenScannedNotes(scan),
