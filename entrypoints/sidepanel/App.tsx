@@ -1482,23 +1482,24 @@ export default function App() {
         }
       }
     } else {
+      const createInput = {
+        bvid: c.bvid,
+        cid: c.cid,
+        title,
+        contentMd: courseMd,
+        source: 'ai' as const,
+        style,
+        blocks,
+        videoTitle: c.title,
+        ...(partTitle ? { partTitle } : {}),
+        owner: c.owner,
+        ...(c.cover ? { cover: c.cover } : {}),
+        duration: c.pages[c.p - 1]?.duration ?? c.duration,
+        ...(provenanceModel ? { modelId: provenanceModel } : {}),
+        ...(provenanceEffort ? { reasoningEffort: provenanceEffort } : {}),
+      };
       try {
-        const created = await noteStore.create({
-          bvid: c.bvid,
-          cid: c.cid,
-          title,
-          contentMd: courseMd,
-          source: 'ai',
-          style,
-          blocks,
-          videoTitle: c.title,
-          ...(partTitle ? { partTitle } : {}),
-          owner: c.owner,
-          ...(c.cover ? { cover: c.cover } : {}),
-          duration: c.pages[c.p - 1]?.duration ?? c.duration,
-          ...(provenanceModel ? { modelId: provenanceModel } : {}),
-          ...(provenanceEffort ? { reasoningEffort: provenanceEffort } : {}),
-        });
+        const created = await noteStore.create(createInput);
         noteKey = created.noteKey;
         noteRev = created.rev;
       } catch (e) {
@@ -1515,37 +1516,46 @@ export default function App() {
         await refreshExternalState();
         const adopted = await noteStore.get(expectedKey).catch(() => undefined);
         if (!adopted) {
-          const message = '笔记文件已存在但无法纳入索引：请到笔记页打开它，或删除该文件后重试';
-          setNoteNotice(message);
-          setSaveToast({ text: message, tone: 'error' });
-          await loadNotes(c.bvid);
-          return;
-        }
-        finalMd = mergeCourseIntoNote(adopted.contentMd, courseMd);
-        try {
-          const saved = await noteStore.save(
-            adopted.noteKey,
-            {
-              contentMd: finalMd,
-              blocks,
-              style,
-              title,
-              ...(provenanceModel ? { modelId: provenanceModel } : {}),
-              ...(provenanceEffort ? { reasoningEffort: provenanceEffort } : {}),
-            },
-            { force: true },
-          );
-          noteKey = saved.noteKey;
-          noteRev = saved.rev;
-          mergedIntoExisting = true;
-          keptQa = hasQaSection(adopted.contentMd);
-          setNoteNotice('已合并到磁盘上已有的笔记，覆盖前版本保留在 .history/');
-        } catch (e2) {
-          const message = `保存笔记失败：${errorUserMessage(e2)}`;
-          setNoteNotice(message);
-          setSaveToast({ text: message, tone: 'error' });
-          await loadNotes(c.bvid);
-          return;
+          // 目标文件名被别的笔记/外部文件占用：换一个带序号的文件名重试（身份不变）
+          try {
+            const created = await noteStore.create(createInput);
+            noteKey = created.noteKey;
+            noteRev = created.rev;
+            setNoteNotice('目标文件名已被其他文件占用，已用新文件名保存');
+          } catch (e2) {
+            const message = `保存笔记失败：${errorUserMessage(e2)}`;
+            setNoteNotice(message);
+            setSaveToast({ text: message, tone: 'error' });
+            await loadNotes(c.bvid);
+            return;
+          }
+        } else {
+          finalMd = mergeCourseIntoNote(adopted.contentMd, courseMd);
+          try {
+            const saved = await noteStore.save(
+              adopted.noteKey,
+              {
+                contentMd: finalMd,
+                blocks,
+                style,
+                title,
+                ...(provenanceModel ? { modelId: provenanceModel } : {}),
+                ...(provenanceEffort ? { reasoningEffort: provenanceEffort } : {}),
+              },
+              { force: true },
+            );
+            noteKey = saved.noteKey;
+            noteRev = saved.rev;
+            mergedIntoExisting = true;
+            keptQa = hasQaSection(adopted.contentMd);
+            setNoteNotice('已合并到磁盘上已有的笔记，覆盖前版本保留在 .history/');
+          } catch (e2) {
+            const message = `保存笔记失败：${errorUserMessage(e2)}`;
+            setNoteNotice(message);
+            setSaveToast({ text: message, tone: 'error' });
+            await loadNotes(c.bvid);
+            return;
+          }
         }
       }
     }

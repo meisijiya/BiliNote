@@ -392,6 +392,58 @@ describe('删除', () => {
   });
 });
 
+describe('目标文件名被占用', () => {
+  const path = ['我的课程 [BV1a]', 'P1 入门.md'];
+  const files = () => createFileService({ getDirectory: async () => dir });
+
+  function foreignMeta(noteKey: string) {
+    return {
+      noteKey,
+      bvid: 'BV9z',
+      cid: 1,
+      style: 'standard' as const,
+      title: '别的笔记',
+      template: 'study' as const,
+      source: 'ai' as const,
+      createdAt: 1,
+      updatedAt: 2,
+      rev: 1,
+      contentHash: '',
+    };
+  }
+
+  it('同名文件属于别的笔记：换序号文件名写入，原文件不动', async () => {
+    const foreign = createNoteFile(foreignMeta('BV9z-1'), '# 别的正文');
+    await files().writeText(path, serializeNoteFile(foreign));
+
+    const note = await store.create(input());
+
+    expect(note.noteKey).toBe('BV1a-100');
+    expect(note.filePath).toEqual(['我的课程 [BV1a]', 'P1 入门 (2).md']);
+    expect(files().readText(path)).resolves.toContain('noteKey: BV9z-1');
+    expect(noteFileAt(note.filePath!).content).toContain('noteKey: BV1a-100');
+    expect(await db.noteIndex.get('BV1a-100')).toBeDefined();
+  });
+
+  it('同名文件没有 BiliNote frontmatter：同样换名写入', async () => {
+    await files().writeText(path, '# 用户自己的 Markdown');
+
+    const note = await store.create(input());
+
+    expect(note.filePath![1]).toBe('P1 入门 (2).md');
+    expect(await files().readText(path)).toContain('用户自己的 Markdown');
+  });
+
+  it('同名文件就是这份笔记（索引缺失）：报冲突交给调用方纳入索引', async () => {
+    const ownMeta = { ...foreignMeta('BV1a-100'), bvid: 'BV1a', cid: 100, title: '课程 · P1 入门' };
+    await files().writeText(path, serializeNoteFile(createNoteFile(ownMeta, '# 旧正文')));
+
+    await expect(store.create(input())).rejects.toMatchObject({ name: 'NoteFileConflictError' });
+    expect(await files().readText(path)).toContain('# 旧正文');
+    expect(await db.noteIndex.get('BV1a-100')).toBeUndefined();
+  });
+});
+
 describe('旧身份文件读取与保存（身份已收敛到 bvid-cid）', () => {
   const legacyKey = 'BV1a-100-standard';
   const canonicalKey = 'BV1a-100';
