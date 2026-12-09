@@ -171,3 +171,27 @@ describe('历史版本冲突检测与处理', () => {
     expect(await findHistoryConflicts(files)).toEqual([]);
   });
 });
+
+describe('历史整理失败不阻塞笔记页', () => {
+  it('列不出 .history 时返回空报告（错误交给随后的扫描）', async () => {
+    const files = {
+      listDirectory: async () => {
+        throw new (await import('../lib/notes/fileService')).FileServiceError(
+          'unavailable',
+          '目录不可用',
+        );
+      },
+      readText: async () => '',
+      writeText: async () => {},
+      remove: async () => {},
+    };
+    const report = await normalizeHistoryDirectories(files as never);
+    expect(report).toEqual({
+      merged: 0,
+      skipped: 0,
+      pruned: 0,
+      removedDirs: 0,
+      conflicts: [],
+    });
+  });
+});

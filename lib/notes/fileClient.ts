@@ -108,28 +108,48 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface SendFileRequestDeps {
+  /** 测试注入：确保 offscreen 文档存在 */
+  ensure?: () => Promise<void>;
+  /** 测试注入：发送一条 runtime 消息 */
+  send?: (message: unknown) => Promise<unknown>;
+}
+
 /**
  * 把请求发给 offscreen 文件服务并解包响应。仅 background 调用：
  * 由 background 负责创建/复用 offscreen 文档。
+ *
+ * 只有「没有响应」这种传输层问题才重试；offscreen 已经给出的
+ * FileServiceError（not-found / 权限 / 冲突）必须原样上抛，否则错误码会在
+ * 重试后被打包成 offscreen-unavailable，调用方无法按 code 分支。
  */
 export async function sendFileRequest<T = unknown>(
   request: FileServiceRequest,
+  deps: SendFileRequestDeps = {},
 ): Promise<T> {
-  await ensureOffscreenDocument();
+  await (deps.ensure ?? (() => ensureOffscreenDocument()))();
+  const send =
+    deps.send ??
+    ((message: unknown) => browser.runtime.sendMessage(message));
 
   const message = { target: OFFSCREEN_TARGET, request };
   let lastError: unknown;
 
   for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt += 1) {
+    let response: unknown;
     try {
-      const response: unknown = await browser.runtime.sendMessage(message);
-      if (response !== undefined && response !== null) {
-        return unwrapResponse<T>(response);
-      }
-      lastError = new Error('文件服务没有响应');
+      response = await send(message);
     } catch (error) {
+      // runtime.sendMessage 自身失败（offscreen 尚未加载）→ 重试
       lastError = error;
+      if (attempt < SEND_ATTEMPTS - 1) await delay(SEND_RETRY_MS);
+      continue;
     }
+    if (response !== undefined && response !== null) {
+      // 文件服务已明确作答：成功/失败都直接返回/上抛，不重试
+      return unwrapResponse<T>(response);
+    }
+    lastError = new Error('文件服务没有响应');
     if (attempt < SEND_ATTEMPTS - 1) await delay(SEND_RETRY_MS);
   }
 
