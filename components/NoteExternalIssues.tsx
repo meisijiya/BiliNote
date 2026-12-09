@@ -9,7 +9,7 @@
  */
 import { useState } from 'react';
 import { Badge, Button } from './ui';
-import { FileTextIcon, TriangleAlertIcon } from './icons';
+import { FileTextIcon, TriangleAlertIcon, XIcon } from './icons';
 import type {
   ExternalNoteState,
   NoteHistoryVersion,
@@ -27,6 +27,20 @@ interface NoteExternalIssuesProps {
   ) => Promise<void>;
   onRemoveMissing: (noteKey: string) => Promise<void>;
   loadHistory: (noteKey: string) => Promise<NoteHistoryVersion[]>;
+  /** 关闭单条提示（只影响界面，不处理文件） */
+  onDismiss?: (issueKey: string) => void;
+  /** 关闭当前可见的全部提示 */
+  onDismissAll?: () => void;
+}
+
+/**
+ * 提示条目的稳定标识：同一笔记的同一问题、同一文件、同一内容只算一条。
+ * 外部内容再变（hash 变）会重新出现，避免「关一次以后永远看不到」。
+ */
+export function externalIssueKey(issue: ExternalNoteState): string {
+  const path = (issue.file?.path ?? issue.path ?? []).join('/');
+  const hash = issue.file?.actualContentHash ?? '';
+  return `${issue.noteKey}|${issue.status}|${path}|${hash}`;
 }
 
 const STATUS_LABEL: Record<ExternalNoteState['status'], string> = {
@@ -60,6 +74,8 @@ export default function NoteExternalIssues({
   onKeepDuplicate,
   onRemoveMissing,
   loadHistory,
+  onDismiss,
+  onDismissAll,
 }: NoteExternalIssuesProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [localError, setLocalError] = useState('');
@@ -106,12 +122,21 @@ export default function NoteExternalIssues({
 
   return (
     <div className="space-y-2">
-      <p className="flex items-center gap-1.5 text-[12px] font-medium text-amber-600 dark:text-amber-400">
-        <TriangleAlertIcon size={14} />
-        <span>
+      <div className="flex items-center gap-1.5 text-[12px] font-medium text-amber-600 dark:text-amber-400">
+        <TriangleAlertIcon size={14} className="shrink-0" />
+        <span className="min-w-0 flex-1">
           外部文件变化 {visible.length} 处（不会自动删除或重命名你的文件）
         </span>
-      </p>
+        {onDismissAll && (
+          <button
+            type="button"
+            onClick={onDismissAll}
+            className="shrink-0 cursor-pointer text-[11px] font-normal text-amber-600/80 underline-offset-2 hover:underline dark:text-amber-400/80"
+          >
+            全部关闭
+          </button>
+        )}
+      </div>
 
       {localError && (
         <p className="rounded-[10px] bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
@@ -123,7 +148,7 @@ export default function NoteExternalIssues({
         const historyEntry = history[issue.noteKey];
         return (
           <div
-            key={issue.noteKey}
+            key={externalIssueKey(issue)}
             className="space-y-1.5 rounded-[12px] border border-amber-500/40 bg-amber-500/5 p-2.5"
           >
             <div className="flex items-start gap-2">
@@ -135,6 +160,16 @@ export default function NoteExternalIssues({
                 </p>
               </div>
               <Badge tone="warning">{STATUS_LABEL[issue.status]}</Badge>
+              {onDismiss && (
+                <button
+                  type="button"
+                  onClick={() => onDismiss(externalIssueKey(issue))}
+                  title="关闭这条提示"
+                  className="shrink-0 cursor-pointer text-amber-600/70 transition-colors hover:text-amber-700 dark:text-amber-400/70 dark:hover:text-amber-300"
+                >
+                  <XIcon size={12} />
+                </button>
+              )}
             </div>
 
             {issue.status === 'duplicate' && (

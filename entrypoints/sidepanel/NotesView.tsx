@@ -6,7 +6,7 @@
  */
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import MarkdownPreview from '../../components/MarkdownPreview';
-import NoteExternalIssues from '../../components/NoteExternalIssues';
+import NoteExternalIssues, { externalIssueKey } from '../../components/NoteExternalIssues';
 import NoteMigrationPanel from '../../components/NoteMigrationPanel';
 import VisualBlocks from '../../components/VisualBlocks';
 import {
@@ -371,6 +371,8 @@ export default function NotesView(props: NotesViewProps) {
   const [trashOpen, setTrashOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyBusy, setHistoryBusy] = useState<string | null>(null);
+  /** 用户已关闭的外部变化提示（键含内容 hash：外部再改会重新出现） */
+  const [dismissedIssues, setDismissedIssues] = useState<ReadonlySet<string>>(new Set());
   const [trashEntries, setTrashEntries] = useState<TrashEntry[] | null>(null);
   const [trashError, setTrashError] = useState('');
   const [trashBusy, setTrashBusy] = useState<string | null>(null);
@@ -407,6 +409,19 @@ export default function NotesView(props: NotesViewProps) {
         : undefined,
     [activeNote?.blocks, draft],
   );
+  const visibleExternalIssues = useMemo(
+    () => externalIssues.filter((issue) => !dismissedIssues.has(externalIssueKey(issue))),
+    [externalIssues, dismissedIssues],
+  );
+  const dismissIssue = (key: string) =>
+    setDismissedIssues((prev) => new Set(prev).add(key));
+  const dismissAllIssues = () =>
+    setDismissedIssues((prev) => {
+      const next = new Set(prev);
+      for (const issue of visibleExternalIssues) next.add(externalIssueKey(issue));
+      return next;
+    });
+
   const canReadNotes = noteAccess?.canReadContent ?? true;
   const canWriteNotes = noteAccess?.canWrite ?? true;
   const localBadge = persistBadge(noteAccess, saving, draft !== savedDraft);
@@ -668,8 +683,10 @@ export default function NotesView(props: NotesViewProps) {
 
           <div className="mt-2">
             <NoteExternalIssues
-              issues={externalIssues}
+              issues={visibleExternalIssues}
               activeNoteKey={activeNote.noteKey}
+              onDismiss={dismissIssue}
+              onDismissAll={dismissAllIssues}
               onOpenNote={props.onOpenExternalNote}
               onKeepDuplicate={keepDuplicateAsOfficialNote}
               onRemoveMissing={removeMissingIndex}
@@ -926,7 +943,9 @@ export default function NotesView(props: NotesViewProps) {
           {externalIssues.length > 0 && (
             <div className="mb-2">
               <NoteExternalIssues
-                issues={externalIssues}
+                issues={visibleExternalIssues}
+                onDismiss={dismissIssue}
+                onDismissAll={dismissAllIssues}
                 onOpenNote={props.onOpenExternalNote}
                 onKeepDuplicate={keepDuplicateAsOfficialNote}
                 onRemoveMissing={removeMissingIndex}
