@@ -11,6 +11,7 @@ import {
   clearBindingDir,
   loadBindingCandidate,
   loadBindingDir,
+  reauthorizeBinding,
   requestBindingPermission,
   resolveBindingState,
   saveBindingCandidate,
@@ -126,6 +127,35 @@ describe('requestBindingPermission 重新授权', () => {
 
   it('没有绑定 → 未配置', async () => {
     expect(await requestBindingPermission(null)).toEqual({ state: 'unconfigured' });
+  });
+});
+
+describe('reauthorizeBinding 对已保存句柄重新申请写权限', () => {
+  it('没有绑定 → 未配置', async () => {
+    expect(await reauthorizeBinding()).toEqual({ state: 'unconfigured' });
+  });
+
+  it('已保存句柄权限降回 prompt → 重新授权后 granted，不必重新选目录', async () => {
+    const handle = fakeDirectoryHandle({
+      name: '笔记',
+      permission: 'prompt',
+      requestResult: 'granted',
+    });
+
+    const status = await reauthorizeBinding(handle);
+
+    expect(status).toEqual({ state: 'granted', directoryName: '笔记' });
+    expect(handle.permission).toBe('granted');
+  });
+
+  it('用户拒绝写权限 → 已拒绝，不冒充已授权', async () => {
+    const handle = fakeDirectoryHandle({
+      name: '笔记',
+      permission: 'prompt',
+      requestResult: 'denied',
+    });
+
+    expect((await reauthorizeBinding(handle)).state).toBe('denied');
   });
 });
 

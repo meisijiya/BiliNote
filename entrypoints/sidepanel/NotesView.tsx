@@ -21,6 +21,7 @@ import {
   ClapperboardIcon,
   CloudUploadIcon,
   NotebookPenIcon,
+  RefreshCwIcon,
   SearchIcon,
   SettingsIcon,
   Trash2Icon,
@@ -70,6 +71,11 @@ export interface NotesViewProps {
   rebindBusy: boolean;
   rebindProgress: { done: number; total: number } | null;
   rebindMessage: { kind: 'ok' | 'err'; text: string } | null;
+  /** 已保存绑定目录（权限可能降回 prompt）：提供「重新授权」而不是重新选目录 */
+  hasBinding: boolean;
+  onReauthorize: () => void;
+  /** 关闭顶部提示横幅（提示不常驻） */
+  onDismissNotice: () => void;
   onDraftChange: (value: string) => void;
   onTogglePreview: () => void;
   onCloseNote: () => void;
@@ -88,6 +94,36 @@ export interface NotesViewProps {
   onMissingFileIndexRemoved: (noteKey: string) => void;
   showToast: (text: string, tone?: 'success' | 'error') => void;
   onSeek: (seconds: number) => void;
+}
+
+/**
+ * 笔记页的琥珀色提示条：文案由 App 设置，必须可关闭，否则旧提示会一直常驻。
+ */
+function NoticeBanner({
+  text,
+  className = '',
+  onDismiss,
+}: {
+  text: string;
+  className?: string;
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      className={`flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400 ${className}`}
+    >
+      <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
+      <span className="min-w-0 flex-1">{text}</span>
+      <button
+        type="button"
+        onClick={onDismiss}
+        title="关闭提示"
+        className="shrink-0 cursor-pointer text-amber-600/70 transition-colors hover:text-amber-700 dark:text-amber-400/70 dark:hover:text-amber-300"
+      >
+        <XIcon size={12} />
+      </button>
+    </div>
+  );
 }
 
 /** 一组笔记的待写入总数（聊天因权限缺失尚未落盘的问答） */
@@ -173,18 +209,34 @@ function NotesRebindPrompt({
   busy,
   progress,
   message,
+  hasBinding,
   onRebind,
+  onReauthorize,
 }: {
   mode: NoteAccess['mode'];
   busy: boolean;
   progress: { done: number; total: number } | null;
   message: { kind: 'ok' | 'err'; text: string } | null;
+  hasBinding: boolean;
   onRebind(): void;
+  onReauthorize(): void;
 }) {
+  const [dismissed, setDismissed] = useState(false);
+  // 新动作产生新结果时重新展示（关闭只关掉「当前这一条」，不关掉后续反馈）
+  useEffect(() => setDismissed(false), [mode, message, busy]);
   const needsRebind = mode !== 'file';
+  if (dismissed) return null;
   if (!needsRebind && !message) return null;
   return (
-    <div className="mb-2 rounded-[10px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+    <div className="relative mb-2 rounded-[10px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 pr-7 text-xs">
+      <button
+        type="button"
+        onClick={() => setDismissed(true)}
+        title="关闭提示"
+        className="absolute right-2 top-2 cursor-pointer text-amber-600/70 transition-colors hover:text-amber-700 dark:text-amber-400/70 dark:hover:text-amber-300"
+      >
+        <XIcon size={12} />
+      </button>
       {needsRebind && (
         <>
           <p className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300">
@@ -200,6 +252,12 @@ function NotesRebindPrompt({
               <SettingsIcon size={12} />
               {busy ? '扫描中…' : mode === 'dexie-preview' ? '选择笔记目录' : '重新选择目录'}
             </Button>
+            {hasBinding && mode !== 'dexie-preview' && (
+              <Button variant="ghost" size="sm" disabled={busy} onClick={onReauthorize}>
+                <RefreshCwIcon size={12} />
+                重新授权
+              </Button>
+            )}
             {progress && (
               <span className="text-[11px] text-ink-2 dark:text-ink-2-dark tnum">
                 扫描笔记文件 {progress.done}/{progress.total}
@@ -252,6 +310,9 @@ export default function NotesView(props: NotesViewProps) {
     rebindBusy,
     rebindProgress,
     rebindMessage,
+    hasBinding,
+    onReauthorize,
+    onDismissNotice,
   } = props;
 
   const [noteQuery, setNoteQuery] = useState('');
@@ -477,10 +538,7 @@ export default function NotesView(props: NotesViewProps) {
           </div>
 
           {noteNotice && (
-            <p className="mt-2 flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
-              <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
-              <span>{noteNotice}</span>
-            </p>
+            <NoticeBanner text={noteNotice} className="mt-2" onDismiss={onDismissNotice} />
           )}
 
           {noteConflict && (
@@ -533,7 +591,9 @@ export default function NotesView(props: NotesViewProps) {
                 busy={rebindBusy}
                 progress={rebindProgress}
                 message={rebindMessage}
+                hasBinding={hasBinding}
                 onRebind={props.onRebind}
+                onReauthorize={onReauthorize}
               />
             </div>
           )}
@@ -694,10 +754,7 @@ export default function NotesView(props: NotesViewProps) {
           )}
 
           {noteNotice && (
-            <p className="mb-2 flex items-start gap-1.5 rounded-[10px] bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
-              <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
-              <span>{noteNotice}</span>
-            </p>
+            <NoticeBanner text={noteNotice} className="mb-2" onDismiss={onDismissNotice} />
           )}
 
           {noteAccess && (
@@ -706,7 +763,9 @@ export default function NotesView(props: NotesViewProps) {
               busy={rebindBusy}
               progress={rebindProgress}
               message={rebindMessage}
+              hasBinding={hasBinding}
               onRebind={props.onRebind}
+              onReauthorize={onReauthorize}
             />
           )}
 
