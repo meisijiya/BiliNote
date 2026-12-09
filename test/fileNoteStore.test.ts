@@ -392,6 +392,92 @@ describe('删除', () => {
   });
 });
 
+describe('旧身份文件读取与保存（身份已收敛到 bvid-cid）', () => {
+  const legacyKey = 'BV1a-100-standard';
+  const canonicalKey = 'BV1a-100';
+  const path = ['我的课程 [BV1a]', 'P1 入门.md'];
+  const oldMeta = {
+    noteKey: legacyKey,
+    bvid: 'BV1a',
+    cid: 100,
+    style: 'standard' as const,
+    title: '课程 · P1 入门',
+    partTitle: 'P1 入门',
+    template: 'study' as const,
+    source: 'ai' as const,
+    createdAt: 1,
+    updatedAt: 2,
+    rev: 1,
+    contentHash: '',
+  };
+
+  async function seedLegacyFile() {
+    // 真实旧文件 frontmatter 里的 contentHash 是自洽的（否则会被文件服务判成外部篡改）
+    const hash = computeContentHash({ meta: oldMeta, body: '# 旧正文' });
+    const text = serializeNoteFile(
+      createNoteFile({ ...oldMeta, contentHash: hash }, '# 旧正文'),
+    );
+    const parsed = parseNoteFile(text)!;
+    const meta = readNoteMeta(parsed)!;
+    await createFileService({ getDirectory: async () => dir }).writeText(path, text);
+    const row = {
+      noteKey: canonicalKey,
+      bvid: 'BV1a',
+      cid: 100,
+      style: 'standard' as const,
+      title: meta.title,
+      partTitle: meta.partTitle,
+      template: meta.template,
+      source: meta.source,
+      createdAt: meta.createdAt,
+      updatedAt: meta.updatedAt,
+      rev: meta.rev,
+      contentHash: hash,
+      path,
+      hasBlocks: false,
+      indexedAt: 1,
+    };
+    await db.noteIndex.put(row);
+    return { hash, text };
+  }
+
+  it('列表与 get 返回新键；旧键引用也能命中', async () => {
+    await seedLegacyFile();
+
+    const listed = await store.list({ bvid: 'BV1a' });
+    expect(listed[0]!.noteKey).toBe(canonicalKey);
+    expect((await store.get(canonicalKey))!.noteKey).toBe(canonicalKey);
+    expect((await store.get(legacyKey))!.noteKey).toBe(canonicalKey);
+  });
+
+  it('用新键保存成功，并把文件 frontmatter 改写成新键', async () => {
+    const { hash } = await seedLegacyFile();
+    clock = 5_000;
+
+    const saved = await store.save(
+      canonicalKey,
+      { contentMd: '# 新正文' },
+      { expectedRev: 1, expectedContentHash: hash },
+    );
+
+    expect(saved.noteKey).toBe(canonicalKey);
+    expect(saved.contentMd).toBe('# 新正文');
+    const text = noteFileAt(path).content;
+    expect(text).toContain(`noteKey: ${canonicalKey}`);
+    expect(text).not.toContain(`noteKey: ${legacyKey}`);
+    expect(await db.noteIndex.get(legacyKey)).toBeUndefined();
+    expect(await db.noteIndex.get(canonicalKey)).toBeDefined();
+  });
+
+  it('reload 不会把索引搬回旧键', async () => {
+    await seedLegacyFile();
+    const reloaded = await store.reload(canonicalKey);
+    expect(reloaded?.noteKey).toBe(canonicalKey);
+    expect(await db.noteIndex.get(legacyKey)).toBeUndefined();
+    expect(await db.noteIndex.get(canonicalKey)).toBeDefined();
+  });
+});
+
 describe('外部编辑与索引降级', () => {
   it('外部工具加的未知 frontmatter 键在保存后原样保留，且不触发冲突', async () => {
     const note = await store.create(input());

@@ -20,6 +20,7 @@ import {
 } from './fileService';
 import { parseNoteFile, readNoteMeta } from './frontmatter';
 import { HISTORY_DIR, TRASH_DIR, historyDirectoryPath } from './history';
+import { canonicalNoteKey } from './noteKey';
 import { buildNoteIndexRow } from './noteIndexRow';
 
 /** 回收站保留期：30 天 */
@@ -124,7 +125,7 @@ export async function listTrashNotes(deps: TrashDeps): Promise<TrashEntry[]> {
       }
       return {
         entryName: dir.entryName,
-        noteKey: dir.noteKey,
+        noteKey: canonicalNoteKey(dir.noteKey),
         deletedAt: dir.deletedAt,
         ...(title !== undefined && title !== '' ? { title } : {}),
         hasBlocks: main ? hasBlocksSidecar(dir.files, main.path) : false,
@@ -159,17 +160,19 @@ export async function restoreTrashNote(
       `回收站笔记缺少 BiliNote frontmatter（noteKey/bvid/cid），无法恢复：${entryName}`,
     );
   }
-  if (await deps.index.get(meta.noteKey)) {
+  // 旧回收站条目里的 frontmatter 可能带风格后缀：恢复时按新身份写索引
+  const noteKey = canonicalNoteKey(meta.noteKey);
+  if (await deps.index.get(noteKey)) {
     throw new FileServiceError(
       'already-exists',
-      `索引里已存在笔记 ${meta.noteKey}，请先处理现有笔记再恢复`,
+      `索引里已存在笔记 ${noteKey}，请先处理现有笔记再恢复`,
     );
   }
 
   const path = main.path.slice(2);
   const restored = await deps.files.restoreTrashEntry(entryName);
   const row = buildNoteIndexRow(
-    meta,
+    { ...meta, noteKey },
     path,
     hasBlocksSidecar(restored.restored, main.path),
     (deps.now ?? Date.now)(),
@@ -182,8 +185,8 @@ export async function restoreTrashNote(
       await deps.files.trashNote({
         path,
         blocksPath: blocksSidecarPath(path),
-        historyPath: historyDirectoryPath(meta.noteKey),
-        noteKey: meta.noteKey,
+        historyPath: historyDirectoryPath(noteKey),
+        noteKey,
         deletedAt: (deps.now ?? Date.now)(),
       });
     } catch {

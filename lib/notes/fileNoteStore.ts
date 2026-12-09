@@ -18,7 +18,7 @@ import {
   type NoteFrontmatterMeta,
 } from './frontmatter';
 import { buildNoteIndexRow } from './noteIndexRow';
-import { makeNoteKey } from './noteKey';
+import { canonicalNoteKey, makeNoteKey } from './noteKey';
 import { buildNoteFilePaths } from './safeSegment';
 import { moveNoteToTrash } from './trash';
 import {
@@ -73,9 +73,10 @@ function toRecord(
   contentMd: string,
   blocks: VisualBlock[] | undefined,
   filePath: string[],
+  noteKey: string,
 ): NoteRecord {
   return {
-    noteKey: meta.noteKey,
+    noteKey,
     bvid: meta.bvid,
     cid: meta.cid,
     style: meta.style,
@@ -171,7 +172,9 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
       );
     }
     const blocks = await readBlocks(row.path);
-    const record = toRecord(meta, doc.body, blocks, row.path);
+    // 身份以索引行为准：旧文件的 frontmatter 可能还是带风格的旧键，
+    // 读取时不能让旧键泄漏到调用方（否则后续 save 会查不到索引）。
+    const record = toRecord(meta, doc.body, blocks, row.path, row.noteKey);
     if (row.rev !== meta.rev || row.contentHash !== meta.contentHash) {
       record.indexStale = true;
     }
@@ -196,7 +199,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
     } catch {
       blocks = undefined;
     }
-    return toRecord(meta, doc.body, blocks, path);
+    return toRecord(meta, doc.body, blocks, path, canonicalNoteKey(meta.noteKey));
   }
 
   return {
@@ -219,7 +222,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
     },
 
     async get(ref: NoteRef): Promise<NoteRecord | undefined> {
-      const row = await index.get(ref);
+      const row = await index.get(canonicalNoteKey(ref));
       if (!row) return undefined;
       try {
         return await loadRecord(row);
@@ -234,7 +237,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
      * 或打开时发现索引落后，都走这里。文件里 noteKey 变了（外部改键）时搬移索引行。
      */
     async reload(ref: NoteRef): Promise<NoteRecord | undefined> {
-      const row = await index.get(ref);
+      const row = await index.get(canonicalNoteKey(ref));
       if (!row) return undefined;
       let loaded: LoadedNoteFile;
       try {
@@ -243,12 +246,20 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
         if (isNotFound(error)) return undefined;
         throw error;
       }
-      if (loaded.record.indexStale || loaded.meta.noteKey !== row.noteKey) {
-        // 重新加载即接受文件为真相：索引跟着文件走
-        if (loaded.meta.noteKey !== row.noteKey) await index.delete(row.noteKey);
+      // 文件里的键可能是旧格式（带风格）或外部改过：先归一，再决定是否搬移索引行；
+      // 重新加载即接受文件为真相，但身份始终是 bvid-cid。
+      const fileKey = canonicalNoteKey(loaded.meta.noteKey);
+      if (loaded.record.indexStale || fileKey !== row.noteKey) {
+        if (fileKey !== row.noteKey) await index.delete(row.noteKey);
         await index.put(
-          buildNoteIndexRow(loaded.meta, row.path, loaded.hasBlocks, now()),
+          buildNoteIndexRow(
+            { ...loaded.meta, noteKey: fileKey },
+            row.path,
+            loaded.hasBlocks,
+            now(),
+          ),
         );
+        loaded.record.noteKey = fileKey;
       }
       delete loaded.record.indexStale;
       return loaded.record;
@@ -315,6 +326,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
         input.contentMd,
         input.blocks && input.blocks.length > 0 ? input.blocks : undefined,
         paths.path,
+        noteKey,
       );
     },
 
@@ -323,7 +335,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
       patch: NotePatch,
       options: NoteSaveOptions = {},
     ): Promise<NoteRecord> {
-      const row = await index.get(ref);
+      const row = await index.get(canonicalNoteKey(ref));
       if (!row) throw new NoteStoreError('not-found', `笔记不存在：${ref}`);
 
       const style = patch.style ?? row.style;
@@ -369,7 +381,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
     },
 
     async remove(ref: NoteRef): Promise<void> {
-      const row = await index.get(ref);
+      const row = await index.get(canonicalNoteKey(ref));
       if (!row) return;
       // 整组（正文 + sidecar + 历史）移入回收站；移动失败时索引保持不动
       await moveNoteToTrash({ files, index, now }, { noteKey: row.noteKey, path: row.path });

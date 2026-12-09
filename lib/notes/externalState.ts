@@ -28,7 +28,8 @@ import {
   type NoteFileDocument,
   type NoteFrontmatterMeta,
 } from './frontmatter';
-import { historyDirectoryPath, parseHistoryEntryName } from './history';
+import { HISTORY_DIR, parseHistoryEntryName } from './history';
+import { canonicalNoteKey } from './noteKey';
 import { buildNoteIndexRow } from './noteIndexRow';
 
 /** 每个 noteKey 的结构状态（`blocks-stale` 之外的状态互斥，按重复→缺失→重命名→过期优先级） */
@@ -308,23 +309,38 @@ export async function listNoteHistoryVersions(
   files: Pick<FileService, 'listDirectory'>,
   noteKey: string,
 ): Promise<NoteHistoryVersion[]> {
-  const dir = historyDirectoryPath(noteKey);
-  let entries;
+  // 历史目录按身份命名：旧文件的版本在 `<旧键>` 目录里，展示时要把
+  // canonical 相同的目录一起算进来，否则收敛前的版本会“消失”。
+  let dirs;
   try {
-    entries = await files.listDirectory(dir, { depth: 1 });
+    dirs = await files.listDirectory([HISTORY_DIR], { depth: 1 });
   } catch (error) {
     if (isNotFound(error)) return [];
     throw error;
   }
+  const matching = dirs.filter((entry) => {
+    if (entry.kind !== 'directory') return false;
+    if (entry.path.length !== 2) return false;
+    return canonicalNoteKey(entry.path[1]!) === noteKey;
+  });
 
   const versions: NoteHistoryVersion[] = [];
-  for (const entry of entries) {
-    if (entry.kind !== 'file') continue;
-    if (entry.path.length !== dir.length + 1) continue;
-    const name = entry.path[entry.path.length - 1]!;
-    const parsed = parseHistoryEntryName(name);
-    if (!parsed) continue;
-    versions.push({ noteKey, ...parsed, path: entry.path });
+  for (const dirEntry of matching) {
+    let entries;
+    try {
+      entries = await files.listDirectory(dirEntry.path, { depth: 1 });
+    } catch (error) {
+      if (isNotFound(error)) continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (entry.kind !== 'file') continue;
+      if (entry.path.length !== 3) continue;
+      const name = entry.path[entry.path.length - 1]!;
+      const parsed = parseHistoryEntryName(name);
+      if (!parsed) continue;
+      versions.push({ noteKey, ...parsed, path: entry.path });
+    }
   }
   versions.sort((a, b) =>
     a.timestamp !== b.timestamp ? b.timestamp - a.timestamp : b.rev - a.rev,
