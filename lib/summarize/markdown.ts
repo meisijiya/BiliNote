@@ -129,7 +129,11 @@ export interface NoteContentSegment {
 /**
  * 把正文按可视化块出现的位置切成「正文 → 块 → 正文」的段，供笔记页把
  * VisualBlocks 渲染回原位（块文本本身在 Markdown 里，预览时需要移除再替换）。
- * 任一区块找不到完整片段时返回 undefined，调用方回落到旧的整体剥离渲染。
+ *
+ * 块在 `blocks` 数组里的顺序与它在正文中的顺序不一定一致：布局会按语义把块
+ * 排到更靠前的要点后。因此每个块都**独立**在全文里找自己的位置，再用行号排序
+ * 切段，不依赖数组顺序；任一区块找不到完整片段时返回 undefined，调用方回落到
+ * 旧的整体剥离渲染。
  */
 export function splitContentByBlocks(
   contentMd: string,
@@ -137,9 +141,9 @@ export function splitContentByBlocks(
 ): NoteContentSegment[] | undefined {
   if (blocks.length === 0) return undefined;
   const lines = contentMd.split('\n');
-  const segments: NoteContentSegment[] = [];
-  let mdStart = 0;
-  let cursor = 0;
+  const consumed = new Array<boolean>(lines.length).fill(false);
+  const hits: { start: number; end: number; block: VisualBlock }[] = [];
+
   for (const block of blocks) {
     const target = blockLines(block)
       .map((l) => l.trim())
@@ -147,11 +151,12 @@ export function splitContentByBlocks(
     if (target.length === 0) return undefined;
     let found = -1;
     let foundEnd = -1;
-    for (let i = cursor; i < lines.length; i++) {
-      if (lines[i].trim() !== target[0]) continue;
+    for (let i = 0; i < lines.length && found < 0; i++) {
+      if (consumed[i] || lines[i].trim() !== target[0]) continue;
       let j = 1;
       let end = i;
       for (let k = i + 1; k < lines.length && j < target.length; k++) {
+        if (consumed[k]) continue;
         const line = lines[k].trim();
         if (!line) continue;
         if (line !== target[j]) break;
@@ -161,15 +166,24 @@ export function splitContentByBlocks(
       if (j === target.length) {
         found = i;
         foundEnd = end;
-        break;
       }
     }
     if (found < 0) return undefined;
-    segments.push({ markdown: lines.slice(mdStart, found).join('\n'), blocks: [block] });
-    mdStart = foundEnd + 1;
-    cursor = foundEnd + 1;
+    for (let i = found; i <= foundEnd; i++) consumed[i] = true;
+    hits.push({ start: found, end: foundEnd, block });
   }
-  segments.push({ markdown: lines.slice(mdStart).join('\n'), blocks: [] });
+
+  hits.sort((a, b) => a.start - b.start);
+  const segments: NoteContentSegment[] = [];
+  let cursor = 0;
+  for (const hit of hits) {
+    segments.push({
+      markdown: lines.slice(cursor, hit.start).join('\n'),
+      blocks: [hit.block],
+    });
+    cursor = hit.end + 1;
+  }
+  segments.push({ markdown: lines.slice(cursor).join('\n'), blocks: [] });
   return segments;
 }
 
