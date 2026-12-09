@@ -45,7 +45,7 @@ export interface NoteMeta {
   createdAt: number;
   updatedAt: number;
 
-  // ---- 文件化实现的展示元数据（Dexie 适配器可选提供） ----
+  // ---- 文件化实现的展示元数据（读自笔记文件 frontmatter；索引只存副本） ----
   /** 分P标题（frontmatter partTitle） */
   partTitle?: string;
   /** UP 主 */
@@ -119,7 +119,8 @@ export interface NoteStore {
   get(ref: NoteRef): Promise<NoteRecord | undefined>;
   /**
    * 以文件为准重新加载一篇笔记并同步索引（冲突对话框的「重新加载文件」，
-   * 以及打开时发现索引落后时的纠正动作）。Dexie 实现等价于 get。
+   * 以及打开时发现索引落后时的纠正动作）：重新读取文件并把索引同步到
+   * 文件当前状态。
    */
   reload(ref: NoteRef): Promise<NoteRecord | undefined>;
   create(input: CreateNoteInput): Promise<NoteRecord>;

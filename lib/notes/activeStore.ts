@@ -40,7 +40,7 @@ import {
   type NoteScanResult,
 } from './scan';
 import type { NoteStore } from './types';
-import type { FileService } from './fileService';
+import { FileServiceError, type FileService } from './fileService';
 
 export type NoteStoreMode = 'file' | 'dexie-preview' | 'index-only';
 
@@ -199,7 +199,7 @@ const PREVIEW_READ_ONLY = '笔记目录未绑定：当前只能只读预览 Dexi
 
 async function assertWritable(): Promise<void> {
   const access = await resolveNoteAccess();
-  if (!access.canWrite) throw new Error(PREVIEW_READ_ONLY);
+  if (!access.canWrite) throw new FileServiceError('unconfigured', PREVIEW_READ_ONLY);
 }
 
 /** 领域端口门面：读取按访问模式转发，写入只允许文件模式；调用方只 import 它 */

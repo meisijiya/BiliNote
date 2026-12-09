@@ -1040,7 +1040,11 @@ export default function App() {
   /** 「查看」写入回执：切到笔记 Tab 并按 noteKey 打开对应笔记 */
   const openNotes = useCallback(
     async (noteKey?: string) => {
-      await flushDraft();
+      // 未落盘时切换会丢掉草稿：保留当前笔记，让用户先处理冲突/权限提示
+      if (!(await flushDraft())) {
+        setNoteNotice('当前草稿尚未保存（文件冲突或目录不可写），已停留在当前笔记');
+        return;
+      }
       setActiveTab('notes');
       if (noteConflictRef.current) {
         setNoteNotice('当前笔记存在文件冲突：请先选择「重新加载文件」或「用我的版本覆盖」');
@@ -1076,8 +1080,13 @@ export default function App() {
   );
 
   const switchTab = (key: TabKey) => {
-    void flushDraft();
-    setActiveTab(key);
+    void flushDraft().then((flushed) => {
+      if (!flushed) {
+        setNoteNotice('当前草稿尚未保存（文件冲突或目录不可写），已停留在当前标签');
+        return;
+      }
+      setActiveTab(key);
+    });
   };
 
   /** 当前章节：大纲中 time ≤ 播放时间的最近一项（仅有分析结果时展示） */
@@ -1091,7 +1100,11 @@ export default function App() {
     const bvid = ctx?.bvid;
     if (prevBvidRef.current === bvid) return;
     prevBvidRef.current = bvid;
-    void flushDraft().then(() => {
+    void flushDraft().then((flushed) => {
+      if (!flushed) {
+        setNoteNotice('切换视频前未能保存当前草稿：请先处理冲突或目录权限提示');
+        return;
+      }
       setActiveNoteKey(null);
       noteRevRef.current = 1;
       noteHashRef.current = undefined;
@@ -1118,7 +1131,10 @@ export default function App() {
       setNoteNotice('当前笔记存在文件冲突：请先选择「重新加载文件」或「用我的版本覆盖」');
       return;
     }
-    await flushDraft();
+    if (!(await flushDraft())) {
+      setNoteNotice('当前草稿尚未保存（文件冲突或目录不可写），已停留在当前笔记');
+      return;
+    }
     // 折叠/切换期间后台可能追加了问答：以库里最新内容为准，列表行可能是旧快照。
     // 文件不可读（权限/目录）时退回索引元数据，保持详情可打开且只读。
     let src = note;
@@ -1151,7 +1167,10 @@ export default function App() {
       return;
     }
     void (async () => {
-      await flushDraft();
+      if (!(await flushDraft())) {
+        setNoteNotice('当前草稿尚未保存（文件冲突或目录不可写），已停留在当前笔记');
+        return;
+      }
       try {
         const fresh = await noteStore.get(noteKey);
         if (fresh) await selectNote(fresh);
@@ -1189,7 +1208,10 @@ export default function App() {
       return;
     }
     setNoteNotice('');
-    await flushDraft();
+    if (!(await flushDraft())) {
+      setNoteNotice('当前草稿尚未保存（文件冲突或目录不可写），未执行另存');
+      return;
+    }
     const part =
       c.pages.length > 1 && c.pages[c.p - 1] ? ` · P${c.p} ${c.pages[c.p - 1].part}` : '';
     const courseMd = analysisToMarkdown(r, {
@@ -1203,10 +1225,9 @@ export default function App() {
     const blocks = r.sections.flatMap((sec) => sec.blocks ?? []);
     const title = `${c.title}${part}`;
     const partTitle = c.pages.length > 1 ? c.pages[c.p - 1]?.part : c.title;
-    // 同一视频同一分P同一风格只允许一份笔记：已存在就合并，换风格则新建一份
-    const existing = notes.find(
-      (n) => n.cid === c.cid && n.style === style && n.source !== 'manual',
-    );
+    // 同一视频同一分P同一风格只允许一份笔记：已存在就合并，换风格则新建一份。
+    // 迁移来的 manual 笔记同样是正式条目，不能再走 create（会撞已存在的 noteKey）。
+    const existing = notes.find((n) => n.cid === c.cid && n.style === style);
     let noteKey: string | undefined;
     let noteRev = 1;
     let finalMd = courseMd;
@@ -1235,6 +1256,7 @@ export default function App() {
           const message = errorUserMessage(e);
           setNoteNotice(`保存笔记失败：${message}`);
           setSaveToast({ text: `保存笔记失败：${message}`, tone: 'error' });
+          await loadNotes(c.bvid);
           return;
         }
         // 冲突：按最新内容重放一次合并
@@ -1260,26 +1282,42 @@ export default function App() {
           const message = errorUserMessage(e2);
           setNoteNotice(`保存笔记失败：${message}`);
           setSaveToast({ text: `保存笔记失败：${message}`, tone: 'error' });
+          await loadNotes(c.bvid);
           return;
         }
       }
     } else {
-      const created = await noteStore.create({
-        bvid: c.bvid,
-        cid: c.cid,
-        title,
-        contentMd: courseMd,
-        source: 'ai',
-        style,
-        blocks,
-        videoTitle: c.title,
-        ...(partTitle ? { partTitle } : {}),
-        owner: c.owner,
-        ...(c.cover ? { cover: c.cover } : {}),
-        duration: c.pages[c.p - 1]?.duration ?? c.duration,
-      });
-      noteKey = created.noteKey;
-      noteRev = created.rev;
+      try {
+        const created = await noteStore.create({
+          bvid: c.bvid,
+          cid: c.cid,
+          title,
+          contentMd: courseMd,
+          source: 'ai',
+          style,
+          blocks,
+          videoTitle: c.title,
+          ...(partTitle ? { partTitle } : {}),
+          owner: c.owner,
+          ...(c.cover ? { cover: c.cover } : {}),
+          duration: c.pages[c.p - 1]?.duration ?? c.duration,
+        });
+        noteKey = created.noteKey;
+        noteRev = created.rev;
+      } catch (e) {
+        // 列表可能过期（其他窗口已建同键）或文件被外部创建：给出可读提示并刷新
+        const kind = errorKind(e);
+        const message =
+          kind === 'already-exists'
+            ? '同名笔记已存在（可能由其他窗口创建），已刷新笔记列表，请重试'
+            : kind === 'conflict'
+              ? '笔记文件已被外部创建或修改，已刷新笔记列表，请重试'
+              : `保存笔记失败：${errorUserMessage(e)}`;
+        setNoteNotice(message);
+        setSaveToast({ text: message, tone: 'error' });
+        await loadNotes(c.bvid);
+        return;
+      }
     }
     await loadNotes(c.bvid);
     setActiveNoteKey(noteKey ?? null);
@@ -1342,7 +1380,10 @@ export default function App() {
       return;
     }
     void (async () => {
-      await flushDraft();
+      if (!(await flushDraft())) {
+        setNoteNotice('当前草稿尚未保存（文件冲突或目录不可写），已停留在详情页');
+        return;
+      }
       if (ctxRef.current) await loadNotes(ctxRef.current.bvid);
       else await loadAllNotes();
       setActiveNoteKey(null);

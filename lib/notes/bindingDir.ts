@@ -8,6 +8,7 @@
  */
 import { db } from '../storage/db';
 import type { BindingDirRow } from '../storage/db';
+import { FileServiceError } from './fileService';
 
 /** 笔记目录名：插件只在绑定目录下管理这个子目录 */
 export const NOTES_DIR_NAME = 'BiliNote';
@@ -122,7 +123,10 @@ export async function pickBindingDirectory(): Promise<FileSystemDirectoryHandle>
       ? (window as unknown as DirectoryPickerWindow).showDirectoryPicker
       : undefined;
   if (!picker) {
-    throw new Error('当前浏览器不支持选择本地目录，请使用 Chrome 系浏览器');
+    throw new FileServiceError(
+      'unsupported',
+      '当前浏览器不支持选择本地目录，请使用 Chrome 系浏览器',
+    );
   }
   return picker.call(window, { mode: 'readwrite' });
 }

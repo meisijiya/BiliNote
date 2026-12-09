@@ -12,7 +12,7 @@ import {
   deletePendingNoteWrite,
   listPendingNoteWrites,
 } from '../notes/pendingWrites';
-import { NoteFileConflictError } from '../notes/fileNoteStore';
+import { NoteFileConflictError, NoteStoreError } from '../notes/fileNoteStore';
 import type { CreateNoteInput, NoteRecord, NoteRef, NoteStore } from '../notes/types';
 import type { PendingNoteWriteRow } from '../storage/db';
 import type { NoteStyle } from '../summarize/style';
@@ -141,20 +141,28 @@ async function ensureNote(
   const existing = await store.get(noteKey);
   if (existing) return existing;
   if (!createInput) {
-    throw new Error(`笔记文件不存在：${noteKey}`);
+    throw new NoteStoreError('not-found', `笔记文件不存在：${noteKey}`);
   }
   try {
     return await store.create(createInput);
   } catch (e) {
     // 并发创建撞车：磁盘上已有同键文件时按最新内容继续
     if (e instanceof NoteFileConflictError && e.latest) return e.latest;
+    // 索引里有陈旧行、文件已被外部删除：get 返回 undefined，但 create 仍会撞
+    // already-exists。再读一次排除并发创建，然后清掉陈旧索引行并重建文件。
+    if (e instanceof NoteStoreError && e.kind === 'already-exists') {
+      const raced = await store.get(noteKey);
+      if (raced) return raced;
+      await store.remove(noteKey);
+      return await store.create(createInput);
+    }
     throw e;
   }
 }
 
 async function latestNote(store: NoteStore, noteKey: string): Promise<NoteRecord> {
   const note = await store.get(noteKey);
-  if (!note) throw new Error(`笔记文件不存在：${noteKey}`);
+  if (!note) throw new NoteStoreError('not-found', `笔记文件不存在：${noteKey}`);
   return note;
 }
 
