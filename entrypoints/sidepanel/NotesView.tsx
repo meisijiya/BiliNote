@@ -774,19 +774,27 @@ export default function NotesView(props: NotesViewProps) {
 
           {activeCard && activeCard.parts.length > 1 && (
             <div className="mt-2 flex flex-wrap gap-1.5">
-              {activeCard.parts.map((part, index) => (
-                <button
-                  key={part.cid}
-                  type="button"
-                  onClick={() => props.onOpenNote(noteForPart(activeCard, part.cid)?.noteKey)}
-                  className={chipClass(activeNote.cid === part.cid)}
-                >
-                  <span className="block max-w-[9.5rem] truncate">
-                    P{index + 1}
-                    {part.partTitle ? ` ${part.partTitle}` : ''}
-                  </span>
-                </button>
-              ))}
+              {activeCard.parts.map((part, index) => {
+                // 真实 P 号来自视频分P列表（cid 映射）；拿不到时才退回顺序号
+                const pageIndex = props.ctx?.pages.findIndex((page) => page.cid === part.cid) ?? -1;
+                const pNumber = pageIndex >= 0 ? pageIndex + 1 : index + 1;
+                return (
+                  <button
+                    key={part.cid}
+                    type="button"
+                    title={`cid ${part.cid} · ${part.noteCount} 篇笔记${
+                      part.partTitle ? ` · ${part.partTitle}` : ''
+                    }`}
+                    onClick={() => props.onOpenNote(noteForPart(activeCard, part.cid)?.noteKey)}
+                    className={chipClass(activeNote.cid === part.cid)}
+                  >
+                    <span className="block max-w-[9.5rem] truncate">
+                      P{pNumber}
+                      {part.partTitle ? ` ${part.partTitle}` : ''}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
 

@@ -46,6 +46,10 @@ export function parseNoteKey(noteKey: string): ParsedNoteKey | undefined {
  * 供扫描/索引/引用迁移统一使用。
  */
 export function canonicalNoteKey(noteKey: string): string {
-  const parsed = parseNoteKey(noteKey);
+  // 旧「分配新键」副本形如 `<bvid>-<cid>~2`：归一到正式身份，
+  // 让重复文件在扫描时按 duplicate 呈现，而不是变成同分P的第二份笔记。
+  const duplicate = /^(.+)~\d+$/.exec(noteKey);
+  const base = duplicate ? duplicate[1]! : noteKey;
+  const parsed = parseNoteKey(base);
   return parsed ? makeNoteKey(parsed) : noteKey;
 }
