@@ -95,6 +95,48 @@ describe('analysisToMarkdown 拓展知识 / 注意事项', () => {
   });
 });
 
+describe('笔记引言与块的穿插', () => {
+  it('引言带上模型与思考程度（缺省标注跟随模型配置）', () => {
+    const md = analysisToMarkdown(
+      makeResult(),
+      {
+        videoTitle: '操作系统课程',
+        modelId: '我的服务/gpt-4o@https://api.example.com',
+        reasoningEffort: 'high',
+      },
+    );
+    expect(md).toContain('> 模型：我的服务/gpt-4o@https://api.example.com ｜ 思考：高');
+
+    const follow = analysisToMarkdown(makeResult(), {
+      videoTitle: '操作系统课程',
+      modelId: 'svc/model@https://api.x',
+    });
+    expect(follow).toContain('思考：跟随模型配置');
+  });
+
+  it('块按要点匹配插在列表中间，而不是整段结束后', () => {
+    const md = analysisToMarkdown(
+      makeResult({
+        sections: [
+          {
+            title: 'S',
+            start: 0,
+            end: 60,
+            points: ['先看缓存命中', '再看并发控制'],
+            blocks: [{ type: 'callout', title: '缓存', body: '命中率取决于工作集' }],
+          },
+        ],
+      }),
+    );
+    const first = md.indexOf('- 先看缓存命中');
+    const block = md.indexOf('命中率取决于工作集');
+    const second = md.indexOf('- 再看并发控制');
+    expect(first).toBeGreaterThan(-1);
+    expect(block).toBeGreaterThan(first);
+    expect(block).toBeLessThan(second);
+  });
+});
+
 describe('analysisToMarkdown 可视化块导出安全', () => {
   it('表格单元格转义竖线与换行，行不被拆列', () => {
     const md = blocksToMarkdown([

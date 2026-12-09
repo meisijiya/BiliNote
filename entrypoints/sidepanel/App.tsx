@@ -86,6 +86,7 @@ import {
 } from '../../lib/summarize';
 import VisualBlocks from '../../components/VisualBlocks';
 import RichText from '../../components/RichText';
+import SectionPoints from '../../components/SectionPoints';
 
 type Status =
   | 'loading'
@@ -1317,6 +1318,9 @@ export default function App() {
       setNoteNotice('当前草稿尚未保存（文件冲突或目录不可写），未执行另存');
       return;
     }
+    // 溯源：引言与 frontmatter 都记录产出它的模型与思考程度（缓存行 modelId 带 #r= 后缀）
+    const provenanceModel = cachedModel.replace(/#r=(?:none|low|medium|high|max)$/, '');
+    const provenanceEffort = cachedEffort || undefined;
     const part =
       c.pages.length > 1 && c.pages[c.p - 1] ? ` · P${c.p} ${c.pages[c.p - 1].part}` : '';
     const courseMd = analysisToMarkdown(r, {
@@ -1326,11 +1330,10 @@ export default function App() {
       owner: c.owner,
       url: `https://www.bilibili.com/video/${c.bvid}${c.p > 1 ? `?p=${c.p}` : ''}`,
       generatedAt: new Date(),
+      ...(provenanceModel ? { modelId: provenanceModel } : {}),
+      ...(provenanceEffort ? { reasoningEffort: provenanceEffort } : {}),
     });
     const blocks = r.sections.flatMap((sec) => sec.blocks ?? []);
-    // 溯源：笔记文件 frontmatter 记录产出它的模型与思考程度（缓存行的 modelId 带 #r= 后缀）
-    const provenanceModel = cachedModel.replace(/#r=(?:none|low|medium|high|max)$/, '');
-    const provenanceEffort = cachedEffort || undefined;
     const title = `${c.title}${part}`;
     const partTitle = c.pages.length > 1 ? c.pages[c.p - 1]?.part : c.title;
     // 同一视频同一分P同一风格只允许一份笔记：已存在就合并，换风格则新建一份。
@@ -1982,18 +1985,7 @@ export default function App() {
                         </span>
                       }
                     />
-                    <ul className="list-disc space-y-1 pl-5 marker:text-ink-3 dark:marker:text-ink-3-dark text-ink-2 dark:text-ink-2-dark">
-                      {s.points.map((p, j) => (
-                        <li key={j}>
-                          <RichText text={p} />
-                        </li>
-                      ))}
-                    </ul>
-                    {s.blocks && s.blocks.length > 0 && (
-                      <div className="mt-3 border-t border-line dark:border-line-dark pt-3">
-                        <VisualBlocks blocks={s.blocks} onSeek={seek} />
-                      </div>
-                    )}
+                    <SectionPoints points={s.points} blocks={s.blocks} onSeek={seek} />
                   </Card>
                 ))}
 
