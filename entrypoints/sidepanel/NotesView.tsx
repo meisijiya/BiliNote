@@ -790,13 +790,16 @@ export default function NotesView(props: NotesViewProps) {
                 // 真实 P 号来自视频分P列表（cid 映射）；拿不到时才退回顺序号
                 const pageIndex = props.ctx?.pages.findIndex((page) => page.cid === part.cid) ?? -1;
                 const pNumber = pageIndex >= 0 ? pageIndex + 1 : index + 1;
+                // 只陈述事实：该 cid 是否出现在当前视频的分P列表里
+                const notInCurrentPages =
+                  props.ctx !== null && props.ctx.pages.length > 0 && pageIndex < 0;
                 return (
                   <button
                     key={part.cid}
                     type="button"
                     title={`cid ${part.cid} · ${part.noteCount} 篇笔记${
                       part.partTitle ? ` · ${part.partTitle}` : ''
-                    }`}
+                    }${notInCurrentPages ? ' · 不在当前视频的分P列表中' : ''}`}
                     onClick={() => props.onOpenNote(noteForPart(activeCard, part.cid)?.noteKey)}
                     ref={(el) => {
                       if (activeNote.cid === part.cid) {
