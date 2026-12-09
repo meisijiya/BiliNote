@@ -41,6 +41,7 @@ import {
   ensureTrashCleanup,
   noteStore,
   listHistoryConflicts,
+  makeNoteKey,
   prepareManualSync,
   rescanNotesDirectory,
   resolveHistoryConflictEntry,
@@ -1373,8 +1374,12 @@ export default function App() {
     const title = `${c.title}${part}`;
     const partTitle = c.pages.length > 1 ? c.pages[c.p - 1]?.part : c.title;
     // 同一视频同一分P只允许一份笔记：风格只是生成参数，切换风格后另存=替换正文。
-    // 迁移来的 manual 笔记同样是正式条目，不能再走 create（会撞已存在的 noteKey）。
-    const existing = notes.find((n) => n.cid === c.cid);
+    // 先刷新列表再判定，避免切风格/外部改动后仍用旧快照走到 create（撞已存在的 noteKey）。
+    const freshNotes = await loadNotes(c.bvid);
+    const expectedKey = makeNoteKey({ bvid: c.bvid, cid: c.cid });
+    let existing =
+      freshNotes.find((n) => n.cid === c.cid) ??
+      (await noteStore.get(expectedKey).catch(() => undefined));
     let noteKey: string | undefined;
     let noteRev = 1;
     let finalMd = courseMd;
@@ -1440,11 +1445,40 @@ export default function App() {
           noteRev = saved.rev;
           mergedIntoExisting = true;
         } catch (e2) {
-          const message = errorUserMessage(e2);
-          setNoteNotice(`保存笔记失败：${message}`);
-          setSaveToast({ text: `保存笔记失败：${message}`, tone: 'error' });
-          await loadNotes(c.bvid);
-          return;
+          const conflict2 = conflictOf(e2);
+          if (!conflict2) {
+            const message = errorUserMessage(e2);
+            setNoteNotice(`保存笔记失败：${message}`);
+            setSaveToast({ text: `保存笔记失败：${message}`, tone: 'error' });
+            await loadNotes(c.bvid);
+            return;
+          }
+          // 文件被外部改过：用户此刻的意图是「存为这份新生成」。
+          // 强制覆盖，文件服务会把旧文件写进 .history/ 再提交，不丢外部改动。
+          try {
+            const saved = await noteStore.save(
+              existing.noteKey,
+              {
+                contentMd: finalMd,
+                blocks,
+                style,
+                title,
+                ...(provenanceModel ? { modelId: provenanceModel } : {}),
+                ...(provenanceEffort ? { reasoningEffort: provenanceEffort } : {}),
+              },
+              { force: true },
+            );
+            noteKey = saved.noteKey;
+            noteRev = saved.rev;
+            mergedIntoExisting = true;
+            setNoteNotice('文件被外部修改过：已用本次生成覆盖，旧版本保留在 .history/');
+          } catch (e3) {
+            const message = errorUserMessage(e3);
+            setNoteNotice(`保存笔记失败：${message}`);
+            setSaveToast({ text: `保存笔记失败：${message}`, tone: 'error' });
+            await loadNotes(c.bvid);
+            return;
+          }
         }
       }
     } else {
@@ -1468,18 +1502,51 @@ export default function App() {
         noteKey = created.noteKey;
         noteRev = created.rev;
       } catch (e) {
-        // 列表可能过期（其他窗口已建同键）或文件被外部创建：给出可读提示并刷新
         const kind = errorKind(e);
-        const message =
-          kind === 'already-exists'
-            ? '同名笔记已存在（可能由其他窗口创建），已刷新笔记列表，请重试'
-            : kind === 'conflict'
-              ? '笔记文件已被外部创建或修改，已刷新笔记列表，请重试'
-              : `保存笔记失败：${errorUserMessage(e)}`;
-        setNoteNotice(message);
-        setSaveToast({ text: message, tone: 'error' });
-        await loadNotes(c.bvid);
-        return;
+        if (kind !== 'already-exists' && kind !== 'conflict') {
+          const message = `保存笔记失败：${errorUserMessage(e)}`;
+          setNoteNotice(message);
+          setSaveToast({ text: message, tone: 'error' });
+          await loadNotes(c.bvid);
+          return;
+        }
+        // index 里没有但磁盘上已有同名文件（外部创建/上次半途失败）：
+        // 重新扫描把它纳入索引，再按「已有笔记」合并覆盖，旧文件进 .history/。
+        await refreshExternalState();
+        const adopted = await noteStore.get(expectedKey).catch(() => undefined);
+        if (!adopted) {
+          const message = '笔记文件已存在但无法纳入索引：请到笔记页打开它，或删除该文件后重试';
+          setNoteNotice(message);
+          setSaveToast({ text: message, tone: 'error' });
+          await loadNotes(c.bvid);
+          return;
+        }
+        finalMd = mergeCourseIntoNote(adopted.contentMd, courseMd);
+        try {
+          const saved = await noteStore.save(
+            adopted.noteKey,
+            {
+              contentMd: finalMd,
+              blocks,
+              style,
+              title,
+              ...(provenanceModel ? { modelId: provenanceModel } : {}),
+              ...(provenanceEffort ? { reasoningEffort: provenanceEffort } : {}),
+            },
+            { force: true },
+          );
+          noteKey = saved.noteKey;
+          noteRev = saved.rev;
+          mergedIntoExisting = true;
+          keptQa = hasQaSection(adopted.contentMd);
+          setNoteNotice('已合并到磁盘上已有的笔记，覆盖前版本保留在 .history/');
+        } catch (e2) {
+          const message = `保存笔记失败：${errorUserMessage(e2)}`;
+          setNoteNotice(message);
+          setSaveToast({ text: message, tone: 'error' });
+          await loadNotes(c.bvid);
+          return;
+        }
       }
     }
     await loadNotes(c.bvid);
