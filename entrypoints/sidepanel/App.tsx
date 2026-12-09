@@ -1976,10 +1976,10 @@ export default function App() {
                       icon={<FileTextIcon />}
                       title={s.title}
                       aside={
-                        <span className="flex items-center gap-1">
+                        <span className="flex items-center gap-1.5">
                           <TimestampLink seconds={s.start} onSeek={seek} />
                           <span className="text-ink-3 dark:text-ink-3-dark">-</span>
-                          <span className="font-mono text-[11px] tnum">
+                          <span className="font-mono text-[12px] font-medium tnum text-ink-2 dark:text-ink-2-dark">
                             {formatTimestamp(s.end)}
                           </span>
                         </span>

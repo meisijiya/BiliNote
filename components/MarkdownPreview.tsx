@@ -76,7 +76,7 @@ export default function MarkdownPreview(props: {
   return (
     // eslint-disable-next-line react/no-danger -- 已经 DOMPurify 消毒
     <div
-      className="markdown-preview text-[13px] leading-relaxed text-ink-2 dark:text-ink-2-dark"
+      className="markdown-preview text-[14px] leading-[1.75] text-ink-2 dark:text-ink-2-dark"
       onClick={onClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />

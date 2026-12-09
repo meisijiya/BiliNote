@@ -63,27 +63,28 @@
 
 /* ---------- MarkdownPreview 作用域样式（明暗双主题） ---------- */
 .markdown-preview :where(h1, h2, h3) {
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: -0.01em;
-  line-height: 1.35;
-  margin: 0.75em 0 0.375em;
+  line-height: 1.4;
+  margin: 1em 0 0.5em;
+  color: var(--color-ink);
 }
-.markdown-preview h1 { font-size: 15px; }
-.markdown-preview h2 { font-size: 14px; }
-.markdown-preview h3 { font-size: 13px; }
-.markdown-preview p { margin: 0.375em 0; }
+.markdown-preview h1 { font-size: 18px; }
+.markdown-preview h2 { font-size: 16px; }
+.markdown-preview h3 { font-size: 15px; }
+.markdown-preview p { margin: 0.5em 0; }
 .markdown-preview :where(ul, ol) {
-  margin: 0.375em 0;
+  margin: 0.5em 0;
   padding-left: 1.25em;
   display: grid;
-  gap: 0.25em;
+  gap: 0.375em;
 }
 .markdown-preview ul { list-style: disc; }
 .markdown-preview ol { list-style: decimal; }
 .markdown-preview li::marker { color: var(--color-ink-3); }
 .markdown-preview code {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   background: var(--color-surface-2);
   border-radius: 4px;
   padding: 1px 5px;
@@ -96,12 +97,13 @@
   overflow-x: auto;
   margin: 0.5em 0;
 }
-.markdown-preview pre code { background: none; padding: 0; font-size: 11.5px; }
+.markdown-preview pre code { background: none; padding: 0; font-size: 12px; }
 .markdown-preview blockquote {
   border-left: 3px solid var(--color-line-2);
   padding-left: 10px;
   color: var(--color-ink-2);
-  margin: 0.5em 0;
+  margin: 0.625em 0;
+  line-height: 1.65;
 }
 .markdown-preview strong { color: var(--color-brand-600); font-weight: 600; }
 .markdown-preview mark {
