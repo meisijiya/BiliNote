@@ -300,32 +300,56 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
       };
 
       let saved;
-      try {
-        saved = await files.saveNoteFile(paths.path, {
-          content: input.contentMd,
-          meta,
-          ...(input.blocks !== undefined ? { blocks: input.blocks } : {}),
-          expectedRev: 0,
-        });
-      } catch (error) {
-        if (error instanceof FileConflictError) {
-          throw new NoteFileConflictError(
-            await latestRecord(error, paths.path),
-            error.latest,
-            '同名笔记文件已被外部创建，未覆盖',
-          );
+      let finalPath = paths.path;
+      // 目标文件名可能被别的笔记/外部文件占用（尤其分P标题清洗后同名）：
+      // 身份由 noteKey 决定，换一个带序号的文件名继续写，绝不覆盖别人的文件。
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          saved = await files.saveNoteFile(finalPath, {
+            content: input.contentMd,
+            meta,
+            ...(input.blocks !== undefined ? { blocks: input.blocks } : {}),
+            expectedRev: 0,
+          });
+          break;
+        } catch (error) {
+          // 冲突：目标文件已存在；invalid-request：目标文件没有 BiliNote frontmatter
+          const isCollision =
+            error instanceof FileConflictError ||
+            (error instanceof FileServiceError && error.code === 'invalid-request');
+          if (!isCollision) throw error;
+          const latest = error instanceof FileConflictError ? error.latest : undefined;
+          const existingDoc = latest ? parseNoteFile(latest) : undefined;
+          const existingMeta = existingDoc ? readNoteMeta(existingDoc) : undefined;
+          const sameIdentity =
+            existingMeta !== undefined &&
+            canonicalNoteKey(existingMeta.noteKey) === noteKey;
+          if (sameIdentity && error instanceof FileConflictError) {
+            throw new NoteFileConflictError(
+              await latestRecord(error, finalPath),
+              latest,
+              '同名笔记文件已被外部创建，未覆盖',
+            );
+          }
+          if (attempt >= 5) {
+            throw new FileServiceError(
+              'already-exists',
+              `同名笔记文件过多，无法写入：${finalPath.join('/')}`,
+            );
+          }
+          const stem = (finalPath[finalPath.length - 1] ?? '').replace(/\.md$/i, '');
+          finalPath = [finalPath[0]!, `${stem} (${attempt + 2}).md`];
         }
-        throw error;
       }
 
       await index.put(
-        buildNoteIndexRow(saved.meta, paths.path, (input.blocks?.length ?? 0) > 0, now()),
+        buildNoteIndexRow(saved.meta, finalPath, (input.blocks?.length ?? 0) > 0, now()),
       );
       return toRecord(
         saved.meta,
         input.contentMd,
         input.blocks && input.blocks.length > 0 ? input.blocks : undefined,
-        paths.path,
+        finalPath,
         noteKey,
       );
     },
