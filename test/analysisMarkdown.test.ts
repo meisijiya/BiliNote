@@ -296,7 +296,7 @@ describe('analysisToMarkdown 可视化块导出安全', () => {
     expect(out).not.toContain('记住这一点');
   });
 
-  it('同步旧笔记时保留原有内联块且不重复追加', () => {
+  it('同步旧笔记时把内联块剥到文末且只出现一次', () => {
     const blocks = [{ type: 'callout' as const, title: '结论', body: '记住这一点' }];
     const legacy = '# 笔记\n\n- **结论**：记住这一点\n';
     const out = syncMarkdown(legacy, blocks);

@@ -106,6 +106,57 @@ describe('offscreen 请求处理', () => {
   });
 });
 
+describe('溯源元数据经 offscreen 协议落盘', () => {
+  it('modelId 与 reasoningEffort 不因白名单被丢弃，写进 frontmatter', async () => {
+    const service = testService();
+    const meta: Partial<NoteFrontmatterMeta> = {
+      noteKey: 'BV1p-300-standard',
+      bvid: 'BV1p',
+      cid: 300,
+      style: 'standard',
+      title: '溯源',
+      template: 'study',
+      source: 'ai',
+      createdAt: 1,
+      updatedAt: 1,
+      modelId: '我的服务/gpt-4o@https://api.example.com',
+      reasoningEffort: 'high',
+    };
+
+    const saved = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: {
+        op: 'saveNoteFile',
+        path: 'provenance.md',
+        content: '# 正文',
+        meta,
+        expectedRev: 0,
+      },
+    });
+    expect(saved).toMatchObject({ ok: true });
+
+    const text = await service.readText('provenance.md');
+    expect(text).toContain('modelId:');
+    expect(text).toContain('我的服务/gpt-4o@https://api.example.com');
+    expect(text).toContain('reasoningEffort: high');
+  });
+
+  it('非法 reasoningEffort 被拒绝，不写入半份元数据', async () => {
+    const service = testService();
+    const resp = await handleFileServiceMessage(service, {
+      target: OFFSCREEN_TARGET,
+      request: {
+        op: 'saveNoteFile',
+        path: 'bad.md',
+        content: 'x',
+        meta: { noteKey: 'a-b-standard', bvid: 'a', cid: 1, style: 'standard', reasoningEffort: 'huge' },
+        expectedRev: 0,
+      },
+    });
+    expect(resp).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+  });
+});
+
 describe('saveNoteFile 复合操作', () => {
   const meta: Partial<NoteFrontmatterMeta> = {
     noteKey: 'BV1a-100-standard',

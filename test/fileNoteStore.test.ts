@@ -151,6 +151,23 @@ describe('重复 noteKey 副本（~N）保存', () => {
   });
 });
 
+describe('笔记溯源元数据', () => {
+  it('创建时写入 frontmatter 与索引，详情读取可见', async () => {
+    const note = await store.create(
+      input({ modelId: '我的服务/gpt-4o@https://api.example.com', reasoningEffort: 'high' }),
+    );
+
+    const text = noteFileAt(note.filePath!).content;
+    expect(text).toContain('modelId:');
+    expect(text).toContain('reasoningEffort: high');
+    expect((await store.get(note.noteKey))!.modelId).toBe(
+      '我的服务/gpt-4o@https://api.example.com',
+    );
+    expect((await store.get(note.noteKey))!.reasoningEffort).toBe('high');
+    expect((await db.noteIndex.get(note.noteKey))!.reasoningEffort).toBe('high');
+  });
+});
+
 describe('笔记风格切换', () => {
   it('同一分P的不同风格是两份独立笔记（key/文件/索引都不同）', async () => {
     const standard = await store.create(input({ style: 'standard' }));

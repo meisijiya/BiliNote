@@ -295,7 +295,10 @@ export default function NotesDirSection() {
       }
       const next = await requestBindingPermission(row.handle);
       setStatus(next);
-      if (canWriteNotes(next.state)) triggerPendingFlush();
+      if (canWriteNotes(next.state)) {
+        triggerPendingFlush();
+        broadcastBindingChanged();
+      }
       setMessage(
         canWriteNotes(next.state)
           ? {

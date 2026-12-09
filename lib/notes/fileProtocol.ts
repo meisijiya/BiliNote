@@ -6,6 +6,7 @@
  */
 import type { VisualBlock } from '../summarize/types';
 import { isNoteStyle } from '../summarize/style';
+import { isReasoningEffort } from '../llm/effort';
 import {
   FileConflictError,
   FileServiceError,
@@ -117,7 +118,9 @@ function readMetaPatch(value: unknown): Partial<NoteFrontmatterMeta> {
   const record = value as Record<string, unknown>;
   const patch: Partial<NoteFrontmatterMeta> = {};
 
-  const takeString = (key: 'noteKey' | 'bvid' | 'title' | 'partTitle' | 'owner' | 'cover') => {
+  const takeString = (
+    key: 'noteKey' | 'bvid' | 'modelId' | 'title' | 'partTitle' | 'owner' | 'cover',
+  ) => {
     if (!(key in record)) return;
     const item = record[key];
     if (typeof item !== 'string') throw invalidRequest(`meta.${key} 必须是字符串`);
@@ -125,6 +128,7 @@ function readMetaPatch(value: unknown): Partial<NoteFrontmatterMeta> {
   };
   takeString('noteKey');
   takeString('bvid');
+  takeString('modelId');
   takeString('title');
   takeString('partTitle');
   takeString('owner');
@@ -149,6 +153,13 @@ function readMetaPatch(value: unknown): Partial<NoteFrontmatterMeta> {
       throw invalidRequest(`meta.${key} 必须是数字`);
     }
     patch[key] = item;
+  }
+  if ('reasoningEffort' in record) {
+    const item = record.reasoningEffort;
+    if (typeof item !== 'string' || !isReasoningEffort(item)) {
+      throw invalidRequest('meta.reasoningEffort 不是合法思考程度');
+    }
+    patch.reasoningEffort = item;
   }
   if ('style' in record) {
     if (typeof record.style !== 'string' || !isNoteStyle(record.style)) {

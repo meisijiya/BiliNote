@@ -14,6 +14,15 @@ import {
 } from './frontmatter';
 
 const HASHED_KEYS = NOTE_FRONTMATTER_KEYS.filter((key) => key !== 'contentHash');
+/**
+ * 溯源键晚于文件格式加入：旧文件的 contentHash 里没有这两段。
+ * 为兼容已存在的笔记（否则每次保存都被判成「外部改过」），老键继续保持
+ * 「缺失也计入 null」的旧序列化，新键只在有值时追加。
+ */
+const LATE_KEYS = ['modelId', 'reasoningEffort'] as const;
+const LEGACY_HASHED_KEYS = HASHED_KEYS.filter(
+  (key) => key !== 'modelId' && key !== 'reasoningEffort',
+);
 
 /** 稳定序列化：对象键排序、undefined 与 null 等价 */
 function canonicalJson(value: unknown): string {
@@ -40,7 +49,12 @@ export interface ContentHashInput {
 /** 计算内容摘要（sha256 hex） */
 export function computeContentHash(input: ContentHashInput): string {
   const meta: Record<string, unknown> = { ...input.meta };
-  const parts = HASHED_KEYS.map((key) => `${key}=${canonicalJson(meta[key])}`);
+  const parts = LEGACY_HASHED_KEYS.map(
+    (key) => `${key}=${canonicalJson(meta[key])}`,
+  );
+  for (const key of LATE_KEYS) {
+    if (meta[key] !== undefined) parts.push(`${key}=${canonicalJson(meta[key])}`);
+  }
   parts.push(`body=${canonicalJson(input.body)}`);
   parts.push(`blocks=${canonicalJson(input.blocks?.length ? input.blocks : null)}`);
   return bytesToHex(sha256(new TextEncoder().encode(parts.join('\n'))));
