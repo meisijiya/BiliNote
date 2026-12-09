@@ -6,8 +6,8 @@ import {
 } from '../lib/notion';
 import type { NoteRow, NotionMappingRow } from '../lib/storage';
 
-const KEY_P1 = 'BV1test-1-standard';
-const KEY_P2 = 'BV1test-2-standard';
+const KEY_P1 = 'BV1test-1';
+const KEY_P2 = 'BV1test-2';
 
 // ---------- 内存存储 ----------
 

@@ -23,6 +23,7 @@ import { normalizeFilePath, type FileEntry, type FileService } from './fileServi
 import { parseNoteFile, readNoteMeta, type NoteFrontmatterMeta } from './frontmatter';
 import { isIgnoredNotePath } from './history';
 import { buildNoteIndexRow } from './noteIndexRow';
+import { canonicalNoteKey } from './noteKey';
 
 /** 一份扫描到的笔记文件（同一 noteKey 可能有多份，冲突时只取一份进索引） */
 export interface ScannedNote {
@@ -155,9 +156,12 @@ export async function scanNotesDirectory(
       if (presentPaths.has(sidecarPath.join('/'))) {
         blocks = parseBlocksSidecar(await deps.files.readText(sidecarPath));
       }
+      // 旧身份（带风格后缀）归一到 bvid-cid；hash 按文件原始 meta 计算，
+      // 否则旧文件的 contentHash 会与 canonical key 不一致而永远判成外部改动。
+      const noteKey = canonicalNoteKey(meta.noteKey);
       scanned.push({
-        noteKey: meta.noteKey,
-        meta,
+        noteKey,
+        meta: noteKey === meta.noteKey ? meta : { ...meta, noteKey },
         path: entry.path,
         hasBlocks: (blocks?.length ?? 0) > 0,
         actualContentHash: computeContentHash({ meta, body: doc.body, blocks }),

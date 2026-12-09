@@ -28,7 +28,7 @@ import type { NoteRecord, NoteStore } from '../lib/notes/types';
 import { fakeDirectoryHandle, type FakeDirectoryHandle } from './fakeDirectoryHandle';
 
 const BVID = 'BV1x';
-const NOTE_KEY = 'BV1x-2-standard';
+const NOTE_KEY = 'BV1x-2';
 
 let dir: FakeDirectoryHandle;
 let files: FileService;

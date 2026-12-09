@@ -281,7 +281,7 @@ Dexie 数据库名为 `bilinote`：
 | `videos` | `bvid` | 视频元信息、分 P、首次与最近访问时间 |
 | `subtitles` | `bvid + cid` | 归一化字幕 Cue、语言、人工 / Bilibili AI / STT 来源、缓存时间 |
 | `summaries` | `bvid + cid + modelId + style` | 结构化课程分析（按笔记风格分键）、输入 token 粗估 |
-| `noteIndex` | `noteKey` | 文件化笔记的 metadata-only 索引：frontmatter 元数据、`contentHash`、相对路径与 `rev`；正文在笔记目录 |
+| `noteIndex` | `noteKey`（`<bvid>-<cid>`） | 文件化笔记的 metadata-only 索引：frontmatter 元数据（含生成风格、模型与思考程度）、`contentHash`、相对路径与 `rev`；正文在笔记目录，同一分P只有一份笔记 |
 | `notes` | 自增 ID | 旧 Dexie 笔记行；只作为一次性迁移源读取，迁移后不再写入 |
 | `noteVersions` | 自增 ID | 旧内容版本快照；只作为迁移源写成 `.history/`，之后不再写入 |
 | `bindingDir` | `id`（固定 `default`） | 绑定的笔记根目录句柄与目录名 |

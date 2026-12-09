@@ -2,13 +2,11 @@
  * 文件名清洗与笔记路径构建。
  *
  * 路径契约（相对笔记目录 BiliNote/）：
- *   `<安全视频标题> [<bvid>]/<安全分P标题> [<style>].md`
+ *   `<安全视频标题> [<bvid>]/<安全分P标题>.md`（风格不进文件名：每个分P一份笔记）
  *   blocks sidecar 与主文件同目录、同 stem：`<同 stem>.blocks.json`
  *
  * 路径不是身份；身份在 frontmatter 的 noteKey。改名不会自动重命名文件。
  */
-import type { NoteStyle } from '../summarize/style';
-import { DEFAULT_NOTE_STYLE } from './types';
 
 /** 单段文件名/目录名的 UTF-8 字节上限（给后缀与父目录留余量） */
 export const MAX_SEGMENT_BYTES = 120;
@@ -68,8 +66,6 @@ export interface NotePathInput {
   bvid: string;
   /** 分P标题；缺省退回视频标题 */
   partTitle?: string;
-  /** 缺省 standard */
-  style?: NoteStyle;
 }
 
 /** 构建主文件与 blocks sidecar 的相对路径段 */
@@ -77,10 +73,10 @@ export function buildNoteFilePaths(input: NotePathInput): {
   path: string[];
   blocksPath: string[];
 } {
-  const style = input.style ?? DEFAULT_NOTE_STYLE;
   const videoDir = `${safeSegment(input.videoTitle, { maxBytes: TITLE_BYTES })} [${safeSegment(input.bvid, { maxBytes: BVID_BYTES })}]`;
   const part = safeSegment(input.partTitle || input.videoTitle, { maxBytes: PART_BYTES });
-  const stem = `${part} [${style}]`;
+  // 文件名不再带风格：每个分P只有一份笔记，旧文件路径保持原样直至下次保存
+  const stem = part;
   return {
     path: [videoDir, `${stem}.md`],
     blocksPath: [videoDir, `${stem}.blocks.json`],

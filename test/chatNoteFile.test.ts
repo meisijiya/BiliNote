@@ -59,10 +59,10 @@ function turnOf(overrides: Partial<ChatTurn> = {}): ChatTurn {
 function noteFile(): { path: string[]; content: string } {
   const row = dir.children.get(`操作系统课程 [BV1chat]`);
   expect(row).toBeDefined();
-  const file = row!.files.get('P1 导论 [standard].md');
+  const file = row!.files.get('P1 导论.md');
   expect(file).toBeDefined();
   return {
-    path: [`操作系统课程 [BV1chat]`, 'P1 导论 [standard].md'],
+    path: [`操作系统课程 [BV1chat]`, 'P1 导论.md'],
     content: file!.content,
   };
 }
@@ -93,7 +93,7 @@ describe('聊天读取笔记文件', () => {
     expect(hit.content).toContain('笔记内容');
     expect(hit.unavailableReason).toBeUndefined();
 
-    const miss = await readChatNote(store, 'BV1chat-99-standard');
+    const miss = await readChatNote(store, 'BV1chat-99');
     expect(miss.content).toBeUndefined();
     expect(miss.unavailableReason).toContain('不存在');
   });
@@ -149,7 +149,7 @@ describe('聊天回答追加到笔记文件', () => {
       updatedAt: 1,
       rev: 1,
       contentHash: 'stale-hash',
-      path: ['外部删除前 [BV1chat]', '旧文件 [standard].md'],
+      path: ['外部删除前 [BV1chat]', '旧文件.md'],
       hasBlocks: false,
       indexedAt: 1,
     };
@@ -166,7 +166,7 @@ describe('聊天回答追加到笔记文件', () => {
     expect(noteFile().content).toContain('什么是进程？');
     expect((await db.noteIndex.get(NOTE_KEY))?.path).toEqual([
       '操作系统课程 [BV1chat]',
-      'P1 导论 [standard].md',
+      'P1 导论.md',
     ]);
   });
 
@@ -237,6 +237,29 @@ describe('pendingNoteWrites 队列', () => {
     await enqueuePendingNoteWrite({ noteKey: NOTE_KEY, chatEntryId: 'turn-1', turnId: 'turn-1' });
     expect(await listPendingNoteWrites()).toHaveLength(1);
     expect(await countPendingNoteWritesByNoteKey()).toEqual({ [NOTE_KEY]: 1 });
+  });
+
+  it('补写新建笔记时使用轮次记录的风格（noteKey 不再携带风格）', async () => {
+    await enqueuePendingNoteWrite({
+      noteKey: NOTE_KEY,
+      chatEntryId: 'turn-1',
+      turnId: 'turn-1',
+    });
+    let seenStyle: string | undefined;
+
+    const summary = await flushPendingNoteWrites({
+      store,
+      getTurn: async (id) =>
+        id === 'turn-1' ? turnOf({ noteStyle: 'exam' }) : undefined,
+      resolveCreateInput: async (target) => {
+        seenStyle = target.style;
+        return chatNoteCreateInput({ ...TARGET, style: target.style }, VIDEO);
+      },
+    });
+
+    expect(summary.written).toBe(1);
+    expect(seenStyle).toBe('exam');
+    expect((await store.get(NOTE_KEY))?.style).toBe('exam');
   });
 
   it('补写时从聊天记录重建内容，成功后清空队列行并回写状态', async () => {

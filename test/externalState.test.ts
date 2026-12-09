@@ -25,9 +25,9 @@ import type { NoteIndexRow } from '../lib/storage/db';
 import { db } from '../lib/storage/db';
 import { fakeDirectoryHandle } from './fakeDirectoryHandle';
 
-const KEY = 'BV1a-100-standard';
+const KEY = 'BV1a-100';
 const VIDEO_DIR = '我的课程 [BV1a]';
-const MAIN = [VIDEO_DIR, 'P1 入门 [standard].md'];
+const MAIN = [VIDEO_DIR, 'P1 入门.md'];
 const COPY = [VIDEO_DIR, 'P1 入门（副本）[standard].md'];
 const OTHER = [VIDEO_DIR, 'P1 入门（另一份）[standard].md'];
 
@@ -228,28 +228,28 @@ describe('detectExternalNoteStates：五种状态', () => {
     const states = detectExternalNoteStates({
       notes: [
         scanned(COPY),
-        scanned(['别的课程 [BV2b]', 'P1 [standard].md'], {
+        scanned(['别的课程 [BV2b]', 'P1.md'], {
           meta: { noteKey: otherKey, bvid: 'BV2b', cid: 200 },
           noteKey: otherKey,
-          path: ['别的课程 [BV2b]', 'P1 [standard].md'],
+          path: ['别的课程 [BV2b]', 'P1.md'],
         }),
       ],
       index: [
         indexRowOf(MAIN),
-        indexRowOf(['别的课程 [BV2b]', 'P1 [standard].md'], {
+        indexRowOf(['别的课程 [BV2b]', 'P1.md'], {
           noteKey: otherKey,
           bvid: 'BV2b',
           cid: 200,
         }),
-        indexRowOf(['已删除 [BV3c]', 'P1 [standard].md'], {
-          noteKey: 'BV3c-300-standard',
+        indexRowOf(['已删除 [BV3c]', 'P1.md'], {
+          noteKey: 'BV3c-300',
           bvid: 'BV3c',
           cid: 300,
         }),
       ],
     });
     expect(Object.fromEntries(states.map((state) => [state.noteKey, state.status]))).toEqual({
-      'BV3c-300-standard': 'missing',
+      'BV3c-300': 'missing',
       [otherKey]: 'ok',
       [KEY]: 'renamed',
     });
@@ -439,7 +439,7 @@ describe('外部改正文（真实文件）', () => {
     expect(state.status).toBe('blocks-stale');
     expect(state.blocksStale).toBe(true);
     // sidecar 原样保留（不自动重建）
-    expect(JSON.parse(await files.readText([VIDEO_DIR, 'P1 入门 [standard].blocks.json']))).toMatchObject(
+    expect(JSON.parse(await files.readText([VIDEO_DIR, 'P1 入门.blocks.json']))).toMatchObject(
       { blocks: [{ type: 'callout', body: '结论' }] },
     );
     expect(await exists(MAIN)).toBe(true);

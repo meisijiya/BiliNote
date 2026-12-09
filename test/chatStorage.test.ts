@@ -44,9 +44,9 @@ describe('chatSessions', () => {
 
   it('updateSession：targetNoteKey / autoRecord', async () => {
     const s = await getOrCreateSession('BV1a', 100);
-    await updateSession(s.id, { targetNoteKey: 'BV1a-100-standard', autoRecord: false });
+    await updateSession(s.id, { targetNoteKey: 'BV1a-100', autoRecord: false });
     const next = await getSessionByVideo('BV1a', 100);
-    expect(next?.targetNoteKey).toBe('BV1a-100-standard');
+    expect(next?.targetNoteKey).toBe('BV1a-100');
     expect(next?.autoRecord).toBe(false);
   });
 });

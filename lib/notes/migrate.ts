@@ -52,7 +52,7 @@ import {
   type ReferenceMigrationReport,
 } from './migrateReferences';
 import { buildNoteIndexRow } from './noteIndexRow';
-import { makeNoteKey } from './noteKey';
+import { canonicalNoteKey, makeNoteKey } from './noteKey';
 import { buildNoteFilePaths, safeSegment } from './safeSegment';
 import { DEFAULT_NOTE_STYLE } from './types';
 
@@ -248,7 +248,7 @@ function sameContent(
 ): boolean {
   if (!doc || !meta) return false;
   return (
-    meta.noteKey === noteKey &&
+    canonicalNoteKey(meta.noteKey) === noteKey &&
     meta.bvid === row.bvid &&
     meta.cid === row.cid &&
     meta.style === rowStyle(row) &&
@@ -271,7 +271,6 @@ function duplicateArchivePath(
     videoTitle: row.title ?? '',
     bvid: row.bvid,
     partTitle: row.title ?? '',
-    style: rowStyle(row),
   }).path;
   const [videoDir, fileName] = natural;
   const stem = fileName!.endsWith('.md') ? fileName!.slice(0, -'.md'.length) : fileName!;
@@ -298,7 +297,7 @@ async function resolveTargetPath(
     if (text !== undefined) {
       const doc = parseNoteFile(text);
       const meta = doc ? readNoteMeta(doc) : undefined;
-      if (meta?.noteKey === noteKey) return { path: indexed.path, text };
+      if (meta && canonicalNoteKey(meta.noteKey) === noteKey) return { path: indexed.path, text };
     }
   }
   return {
@@ -306,7 +305,6 @@ async function resolveTargetPath(
       videoTitle: row.title ?? '',
       bvid: row.bvid,
       partTitle: row.title ?? '',
-      style: rowStyle(row),
     }).path,
   };
 }
@@ -561,7 +559,7 @@ async function migrateDuplicate(
     const doc = text === undefined ? undefined : parseNoteFile(text);
     const meta = doc ? readNoteMeta(doc) : undefined;
     const mainMatches =
-      !!doc && !!meta && meta.noteKey === noteKey && doc.body === body;
+      !!doc && !!meta && canonicalNoteKey(meta.noteKey) === noteKey && doc.body === body;
 
     let wrote = false;
     if (!mainMatches) {

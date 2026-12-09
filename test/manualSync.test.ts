@@ -6,17 +6,17 @@ describe('手动同步前 flush 草稿', () => {
   it('草稿已落盘 → 允许推送该 noteKey', async () => {
     const flushDraft = vi.fn(async () => true);
     const result = await prepareManualSync({
-      noteKey: 'BV1x-2-standard',
+      noteKey: 'BV1x-2',
       canWrite: true,
       flushDraft,
     });
-    expect(result).toEqual({ ok: true, noteKey: 'BV1x-2-standard' });
+    expect(result).toEqual({ ok: true, noteKey: 'BV1x-2' });
     expect(flushDraft).toHaveBeenCalledTimes(1);
   });
 
   it('flush 返回 false（写入失败 / 未解决冲突）→ 中止，不推送', async () => {
     const result = await prepareManualSync({
-      noteKey: 'BV1x-2-standard',
+      noteKey: 'BV1x-2',
       canWrite: true,
       flushDraft: async () => false,
     });
@@ -26,7 +26,7 @@ describe('手动同步前 flush 草稿', () => {
 
   it('flush 抛错 → 中止并带上错误原因', async () => {
     const result = await prepareManualSync({
-      noteKey: 'BV1x-2-standard',
+      noteKey: 'BV1x-2',
       canWrite: true,
       flushDraft: async () => {
         throw new Error('目录权限失效');
@@ -39,7 +39,7 @@ describe('手动同步前 flush 草稿', () => {
   it('未绑定可写目录 → 不调用 flush 直接中止', async () => {
     const flushDraft = vi.fn(async () => true);
     const result = await prepareManualSync({
-      noteKey: 'BV1x-2-standard',
+      noteKey: 'BV1x-2',
       canWrite: false,
       flushDraft,
     });

@@ -21,7 +21,7 @@ beforeEach(async () => {
 
 function noteIndexRow(overrides: Partial<NoteIndexRow> = {}): NoteIndexRow {
   return {
-    noteKey: 'BV1a-100-standard',
+    noteKey: 'BV1a-100',
     bvid: 'BV1a',
     cid: 100,
     style: 'standard',
@@ -32,7 +32,7 @@ function noteIndexRow(overrides: Partial<NoteIndexRow> = {}): NoteIndexRow {
     updatedAt: 2,
     rev: 1,
     contentHash: 'hash',
-    path: ['测试 [BV1a]', 'P1 [standard].md'],
+    path: ['测试 [BV1a]', 'P1.md'],
     hasBlocks: false,
     indexedAt: 2,
     ...overrides,
@@ -106,7 +106,7 @@ describe('findCoursePageId scope（C4）', () => {
   it('只返回同一 rootPageId（及 botId 双侧已知时一致）下的课程页', async () => {
     await db.noteIndex.put(noteIndexRow());
     await db.notionMappings.add({
-      noteKey: 'BV1a-100-standard',
+      noteKey: 'BV1a-100',
       coursePageId: 'course-root1',
       rootPageId: 'root-1',
       lastSyncedAt: 1,

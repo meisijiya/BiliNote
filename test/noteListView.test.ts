@@ -4,7 +4,6 @@ import {
   buildNoteCards,
   locateNote,
   noteForPart,
-  noteForStyle,
   searchNoteCards,
   videoTitleOf,
   type NoteListSource,
@@ -16,7 +15,7 @@ function note(overrides: Partial<NoteListSource> & Pick<NoteListSource, 'bvid' |
   seq += 1;
   const style = overrides.style ?? 'standard';
   return {
-    noteKey: `${overrides.bvid}-${overrides.cid}-${style}`,
+    noteKey: `${overrides.bvid}-${overrides.cid}`,
     style,
     updatedAt: seq,
     ...overrides,
@@ -51,29 +50,28 @@ describe('buildNoteCards', () => {
     expect(cards[0]!.title).toBe('甲');
     expect(cards[0]!.noteCount).toBe(2);
     expect(cards[0]!.updatedAt).toBe(300);
-    expect(cards[0]!.notes.map((n) => n.noteKey)).toEqual(['BV1-11-standard', 'BV1-10-standard']);
+    expect(cards[0]!.notes.map((n) => n.noteKey)).toEqual(['BV1-11', 'BV1-10']);
   });
 
-  it('跨风格聚合：风格按 NOTE_STYLES 顺序，笔记数覆盖全部分P/风格', () => {
+  it('跨分P聚合风格：风格按 NOTE_STYLES 顺序，笔记数等于分P数', () => {
     const notes = [
       note({ bvid: 'BV1', cid: 10, style: 'exam', title: 'A', updatedAt: 1 }),
-      note({ bvid: 'BV1', cid: 10, style: 'standard', title: 'A', updatedAt: 2 }),
-      note({ bvid: 'BV1', cid: 11, style: 'brief', title: 'A', updatedAt: 3 }),
+      note({ bvid: 'BV1', cid: 11, style: 'standard', title: 'A', updatedAt: 2 }),
+      note({ bvid: 'BV1', cid: 12, style: 'brief', title: 'A', updatedAt: 3 }),
     ];
     const card = buildNoteCards(notes)[0]!;
     expect(card.styles).toEqual(['standard', 'brief', 'exam']);
     expect(card.noteCount).toBe(3);
   });
 
-  it('分P chips 按 cid 聚合、统计每P笔记数，partTitle 取该P最近一条', () => {
+  it('分P chips 按 cid 聚合，每P一份笔记', () => {
     const notes = [
-      note({ bvid: 'BV1', cid: 10, style: 'exam', title: 'A', partTitle: '旧名', updatedAt: 1 }),
-      note({ bvid: 'BV1', cid: 10, style: 'standard', title: 'A', partTitle: '新名', updatedAt: 5 }),
+      note({ bvid: 'BV1', cid: 10, style: 'exam', title: 'A', partTitle: '第二P', updatedAt: 5 }),
       note({ bvid: 'BV1', cid: 9, style: 'standard', title: 'A', partTitle: '第一P', updatedAt: 2 }),
     ];
     expect(buildNoteCards(notes)[0]!.parts).toEqual([
       { cid: 9, partTitle: '第一P', noteCount: 1 },
-      { cid: 10, partTitle: '新名', noteCount: 2 },
+      { cid: 10, partTitle: '第二P', noteCount: 1 },
     ]);
   });
 
@@ -129,26 +127,20 @@ describe('searchNoteCards', () => {
 
 describe('卡片内选择', () => {
   const cards = buildNoteCards([
-    note({ bvid: 'BV1', cid: 10, style: 'standard', title: 'A · P1 一', partTitle: '一', updatedAt: 1 }),
     note({ bvid: 'BV1', cid: 10, style: 'exam', title: 'A · P1 一', partTitle: '一', updatedAt: 4 }),
     note({ bvid: 'BV1', cid: 11, style: 'standard', title: 'A · P2 二', partTitle: '二', updatedAt: 2 }),
   ]);
 
   it('locateNote 同时返回所属卡片与条目', () => {
-    const found = locateNote(cards, 'BV1-11-standard');
+    const found = locateNote(cards, 'BV1-11');
     expect(found?.card.bvid).toBe('BV1');
     expect(found?.note.cid).toBe(11);
-    expect(locateNote(cards, 'BV9-1-standard')).toBeUndefined();
+    expect(locateNote(cards, 'BV9-1')).toBeUndefined();
   });
 
-  it('noteForPart 选中该分P最近更新的笔记', () => {
+  it('noteForPart 选中该分P的笔记', () => {
     expect(noteForPart(cards[0]!, 10)?.style).toBe('exam');
     expect(noteForPart(cards[0]!, 99)).toBeUndefined();
   });
 
-  it('noteForStyle 优先当前分P的风格，其次全视频该风格最近一条', () => {
-    expect(noteForStyle(cards[0]!, 'standard', 10)?.noteKey).toBe('BV1-10-standard');
-    expect(noteForStyle(cards[0]!, 'standard', 11)?.noteKey).toBe('BV1-11-standard');
-    expect(noteForStyle(cards[0]!, 'exam', 11)?.noteKey).toBe('BV1-10-exam');
-  });
 });

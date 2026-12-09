@@ -264,7 +264,6 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
         videoTitle: input.videoTitle ?? input.title,
         bvid: input.bvid,
         partTitle: input.partTitle ?? input.title,
-        style,
       });
       const timestamp = now();
       const meta: NoteFrontmatterMeta = {
@@ -328,16 +327,8 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
       if (!row) throw new NoteStoreError('not-found', `笔记不存在：${ref}`);
 
       const style = patch.style ?? row.style;
-      // 身份以索引里已有的 noteKey 为准：重复副本（`~N`）保存时不能被并回正式键。
-      // 只有显式改风格时才有权重键。
-      const nextKey =
-        patch.style !== undefined && patch.style !== row.style
-          ? makeNoteKey({ bvid: row.bvid, cid: row.cid, style })
-          : row.noteKey;
-      // 风格切换会重键：目标风格已有笔记时拒绝，避免覆盖另一份笔记的索引
-      if (nextKey !== row.noteKey && (await index.get(nextKey))) {
-        throw new NoteStoreError('already-exists', `目标风格已有笔记：${nextKey}`);
-      }
+      // 身份只由 bvid+cid 决定：改风格只更新元数据，不重键、不新建文件。
+      const nextKey = row.noteKey;
       const timestamp = now();
       const metaPatch: Partial<NoteFrontmatterMeta> = {
         noteKey: nextKey,
@@ -371,7 +362,6 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
         throw error;
       }
 
-      if (nextKey !== row.noteKey) await index.delete(row.noteKey);
       const hasBlocks = patch.blocks !== undefined ? patch.blocks.length > 0 : row.hasBlocks;
       const newRow = buildNoteIndexRow(saved.meta, row.path, hasBlocks, now());
       await index.put(newRow);

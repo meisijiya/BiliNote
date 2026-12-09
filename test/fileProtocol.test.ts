@@ -110,7 +110,7 @@ describe('溯源元数据经 offscreen 协议落盘', () => {
   it('modelId 与 reasoningEffort 不因白名单被丢弃，写进 frontmatter', async () => {
     const service = testService();
     const meta: Partial<NoteFrontmatterMeta> = {
-      noteKey: 'BV1p-300-standard',
+      noteKey: 'BV1p-300',
       bvid: 'BV1p',
       cid: 300,
       style: 'standard',
@@ -159,7 +159,7 @@ describe('溯源元数据经 offscreen 协议落盘', () => {
 
 describe('saveNoteFile 复合操作', () => {
   const meta: Partial<NoteFrontmatterMeta> = {
-    noteKey: 'BV1a-100-standard',
+    noteKey: 'BV1a-100',
     bvid: 'BV1a',
     cid: 100,
     style: 'standard',
@@ -279,7 +279,7 @@ describe('跨 runtime JSON 序列化后的请求', () => {
   }
 
   const meta: Partial<NoteFrontmatterMeta> = {
-    noteKey: 'BV1r-200-standard',
+    noteKey: 'BV1r-200',
     bvid: 'BV1r',
     cid: 200,
     style: 'standard',
@@ -327,7 +327,7 @@ describe('跨 runtime JSON 序列化后的请求', () => {
       request: roundTrip({
         op: 'trashNote',
         path: 'course/serialized.md',
-        noteKey: 'BV1r-200-standard',
+        noteKey: 'BV1r-200',
         deletedAt: 2_000,
       }),
     });

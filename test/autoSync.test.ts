@@ -22,15 +22,15 @@ describe('createAutoSyncScheduler', () => {
       },
     });
 
-    scheduler.schedule('BV1-1-standard');
+    scheduler.schedule('BV1-1');
     await vi.advanceTimersByTimeAsync(10_000);
-    scheduler.schedule('BV1-1-standard');
-    expect(scheduler.pending()).toEqual(['BV1-1-standard']);
+    scheduler.schedule('BV1-1');
+    expect(scheduler.pending()).toEqual(['BV1-1']);
 
     await vi.advanceTimersByTimeAsync(AUTO_SYNC_DEBOUNCE_MS - 1);
     expect(runs).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(runs).toEqual(['BV1-1-standard']);
+    expect(runs).toEqual(['BV1-1']);
     expect(scheduler.pending()).toEqual([]);
   });
 

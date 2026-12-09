@@ -252,11 +252,14 @@ async function doFlushPendingNoteWrites(
       result.failed += 1;
       continue;
     }
-    const target = parseNoteKey(row.noteKey) ?? chatTargetOf(turn);
-    if (!target) {
+    const parsed = parseNoteKey(row.noteKey) ?? chatTargetOf(turn);
+    if (!parsed) {
       result.failed += 1;
       continue;
     }
+    // noteKey 已不再携带风格：补写新建笔记时以轮次记录的风格为准
+    const target =
+      turn.noteStyle !== undefined ? { ...parsed, style: turn.noteStyle } : parsed;
     try {
       const createInput = await deps.resolveCreateInput(target);
       const note = await doAppendChatTurn(deps.store, {

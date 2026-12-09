@@ -40,6 +40,7 @@ import {
   type NoteScanResult,
 } from './scan';
 import type { NoteStore } from './types';
+import { collapseLegacyNoteKeys } from './legacyKeys';
 import { FileServiceError, type FileService } from './fileService';
 
 export type NoteStoreMode = 'file' | 'dexie-preview' | 'index-only';
@@ -118,6 +119,7 @@ export interface NotesRescanResult {
 export async function rescanNotesDirectory(
   options: { onProgress?(progress: NoteScanProgress): void } = {},
 ): Promise<NotesRescanResult> {
+  await collapseLegacyNoteKeys(db.noteIndex);
   const scan = await scanNotesDirectory({ files: panelFileService() }, options);
   const { indexed, removed } = await rebuildNoteIndex(db.noteIndex, scan);
   return { scan, indexed, removed };
@@ -153,6 +155,7 @@ export interface ExternalNoteReport {
  * 目录/权限错误原样抛出（失败关闭），索引保持不动。
  */
 export async function detectExternalNotes(): Promise<ExternalNoteReport> {
+  await collapseLegacyNoteKeys(db.noteIndex);
   const files = panelFileService();
   const scan = await scanNotesDirectory({ files });
   const states = detectExternalNoteStates({

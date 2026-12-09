@@ -5,7 +5,7 @@ import type { NoteFrontmatterMeta } from '../lib/notes/frontmatter';
 import type { VisualBlock } from '../lib/summarize/types';
 
 const meta: NoteFrontmatterMeta = {
-  noteKey: 'BV1a-100-standard',
+  noteKey: 'BV1a-100',
   bvid: 'BV1a',
   cid: 100,
   style: 'standard',

@@ -69,12 +69,11 @@ function expectedPath(row: Pick<NoteRow, 'title' | 'bvid' | 'style' | 'cid'>): s
     videoTitle: row.title,
     bvid: row.bvid,
     partTitle: row.title,
-    style: row.style ?? 'standard',
   }).path;
 }
 
 function noteKeyOf(row: Pick<NoteRow, 'bvid' | 'cid' | 'style'>): string {
-  return `${row.bvid}-${row.cid}-${row.style ?? 'standard'}`;
+  return `${row.bvid}-${row.cid}`;
 }
 
 function metaOfRow(row: NoteRow, overrides: Partial<NoteFrontmatterMeta> = {}): NoteFrontmatterMeta {
@@ -303,14 +302,14 @@ describe('重复 noteKey', () => {
     const archiveDir = expectedPath(newest)[0]!;
     const archivedNames = [...entries[0]!.children.get(archiveDir)!.files.keys()].sort();
     expect(archivedNames).toEqual([
-      `重复课程 [standard] (row ${oldest.id}).md`,
-      `重复课程 [standard] (row ${middle.id}).blocks.json`,
-      `重复课程 [standard] (row ${middle.id}).md`,
+      `重复课程 (row ${oldest.id}).md`,
+      `重复课程 (row ${middle.id}).blocks.json`,
+      `重复课程 (row ${middle.id}).md`,
     ]);
 
     const archivedOld = entries[0]!.children
       .get(archiveDir)!
-      .files.get(`重复课程 [standard] (row ${oldest.id}).md`)!;
+      .files.get(`重复课程 (row ${oldest.id}).md`)!;
     expect(archivedOld.content).toContain('# 旧版本');
     expect(archivedOld.content).toContain(`noteKey: ${key}`);
 
@@ -322,8 +321,8 @@ describe('重复 noteKey', () => {
     ]);
     const trashed = report.results.filter((item) => item.status === 'trashed-duplicate');
     expect(trashed.map((item) => item.trashPath)).toEqual([
-      [TRASH_DIR, `300-${key}`, archiveDir, `重复课程 [standard] (row ${middle.id}).md`],
-      [TRASH_DIR, `300-${key}`, archiveDir, `重复课程 [standard] (row ${oldest.id}).md`],
+      [TRASH_DIR, `300-${key}`, archiveDir, `重复课程 (row ${middle.id}).md`],
+      [TRASH_DIR, `300-${key}`, archiveDir, `重复课程 (row ${oldest.id}).md`],
     ]);
   });
 });
