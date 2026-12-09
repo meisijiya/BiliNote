@@ -1484,7 +1484,8 @@ export default function App() {
     void setPrefs({ reasoningEffort: next || undefined });
   };
 
-  const SCALES = [12, 13, 14, 16, 18];
+  // 上限 24：侧栏 400px 左右仍可用，长文阅读不必外接大屏
+  const SCALES = [12, 13, 14, 16, 18, 20, 22, 24];
   const scaleIdx = Math.max(0, SCALES.indexOf(contentScale));
   const changeScale = (delta: number) => {
     const next = SCALES[Math.min(SCALES.length - 1, Math.max(0, scaleIdx + delta))];
