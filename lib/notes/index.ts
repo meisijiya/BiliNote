@@ -34,3 +34,4 @@ export type {
   NotesRescanResult,
   ExternalNoteReport,
 } from './activeStore';
+export * from './historyMigration';
