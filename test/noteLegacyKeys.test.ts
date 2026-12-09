@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { db } from '../lib/storage/db';
 import { collapseLegacyNoteKeys, collapseLegacyNoteRefs } from '../lib/notes/legacyKeys';
 import { canonicalNoteKey, makeNoteKey, parseNoteKey } from '../lib/notes/noteKey';
+import { createFileService } from '../lib/notes/fileService';
+import { listNoteHistoryVersions } from '../lib/notes/externalState';
+import { fakeDirectoryHandle } from './fakeDirectoryHandle';
 
 beforeEach(async () => {
   await Promise.all([
@@ -125,5 +128,34 @@ describe('collapseLegacyNoteRefs', () => {
     expect(notions[0]!.lastSyncedAt).toBe(5);
     const connectors = await db.connectorSync.toArray();
     expect(connectors[0]!.noteKey).toBe('BV1a-100');
+  });
+});
+
+describe('旧键的历史目录仍可列出', () => {
+  it('`.history/<旧键>/` 的快照归到 canonical 笔记下', async () => {
+    const dir = fakeDirectoryHandle({
+      children: {
+        '.history': fakeDirectoryHandle({
+          name: '.history',
+          children: {
+            'BV1a-100-exam': fakeDirectoryHandle({
+              name: 'BV1a-100-exam',
+              files: {
+                '500-1.md': 'v1',
+                '600-2.md': 'v2',
+              },
+            }),
+          },
+        }),
+      },
+    });
+
+    const versions = await listNoteHistoryVersions(
+      createFileService({ getDirectory: async () => dir }),
+      'BV1a-100',
+    );
+
+    expect(versions.map((v) => v.name)).toEqual(['600-2.md', '500-1.md']);
+    expect(versions.every((v) => v.noteKey === 'BV1a-100')).toBe(true);
   });
 });
