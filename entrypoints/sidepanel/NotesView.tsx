@@ -48,6 +48,11 @@ import type {
   HistoryConflict,
   HistoryConflictChoice,
 } from '../../lib/notes/historyMigration';
+import {
+  addDismissedIssues,
+  clearDismissedIssues,
+  loadDismissedIssues,
+} from '../../lib/notes/dismissedIssues';
 import { reasoningEffortLabel } from '../../lib/llm';
 import {
   noteStyleLabel,
@@ -371,8 +376,22 @@ export default function NotesView(props: NotesViewProps) {
   const [trashOpen, setTrashOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyBusy, setHistoryBusy] = useState<string | null>(null);
-  /** 用户已关闭的外部变化提示（键含内容 hash：外部再改会重新出现） */
-  const [dismissedIssues, setDismissedIssues] = useState<ReadonlySet<string>>(new Set());
+  /** 用户已关闭的外部变化提示（跨会话持久化；null = 尚未读完存储） */
+  const [dismissedIssues, setDismissedIssues] = useState<ReadonlySet<string> | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadDismissedIssues()
+      .then((keys) => {
+        if (!cancelled) setDismissedIssues(keys);
+      })
+      .catch(() => {
+        if (!cancelled) setDismissedIssues(new Set());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [trashEntries, setTrashEntries] = useState<TrashEntry[] | null>(null);
   const [trashError, setTrashError] = useState('');
   const [trashBusy, setTrashBusy] = useState<string | null>(null);
@@ -410,17 +429,29 @@ export default function NotesView(props: NotesViewProps) {
     [activeNote?.blocks, draft],
   );
   const visibleExternalIssues = useMemo(
-    () => externalIssues.filter((issue) => !dismissedIssues.has(externalIssueKey(issue))),
+    () =>
+      dismissedIssues === null
+        ? []
+        : externalIssues.filter((issue) => !dismissedIssues.has(externalIssueKey(issue))),
     [externalIssues, dismissedIssues],
   );
-  const dismissIssue = (key: string) =>
-    setDismissedIssues((prev) => new Set(prev).add(key));
-  const dismissAllIssues = () =>
+  const persistDismissed = (keys: string[]) => {
     setDismissedIssues((prev) => {
-      const next = new Set(prev);
-      for (const issue of visibleExternalIssues) next.add(externalIssueKey(issue));
+      const next = new Set(prev ?? []);
+      for (const key of keys) next.add(key);
       return next;
     });
+    void addDismissedIssues(keys)
+      .then(setDismissedIssues)
+      .catch(() => {});
+  };
+  const dismissIssue = (key: string) => persistDismissed([key]);
+  const dismissAllIssues = () =>
+    persistDismissed(visibleExternalIssues.map(externalIssueKey));
+  const restoreDismissedIssues = () => {
+    setDismissedIssues(new Set());
+    void clearDismissedIssues().catch(() => {});
+  };
 
   const canReadNotes = noteAccess?.canReadContent ?? true;
   const canWriteNotes = noteAccess?.canWrite ?? true;
@@ -988,6 +1019,16 @@ export default function NotesView(props: NotesViewProps) {
               >
                 <Trash2Icon size={12} /> 回收站
               </Button>
+              {dismissedIssues !== null && dismissedIssues.size > 0 && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={restoreDismissedIssues}
+                  title="重新显示已关闭的外部文件变化提示"
+                >
+                  显示已关闭 ({dismissedIssues.size})
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="sm"

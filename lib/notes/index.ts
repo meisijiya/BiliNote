@@ -37,3 +37,4 @@ export type {
   ExternalNoteReport,
 } from './activeStore';
 export * from './historyMigration';
+export * from './dismissedIssues';
