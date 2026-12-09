@@ -151,6 +151,53 @@ describe('重复 noteKey 副本（~N）保存', () => {
   });
 });
 
+describe('笔记风格切换', () => {
+  it('同一分P的不同风格是两份独立笔记（key/文件/索引都不同）', async () => {
+    const standard = await store.create(input({ style: 'standard' }));
+    const brief = await store.create(input({ style: 'brief', contentMd: '# 速览' }));
+
+    expect(standard.noteKey).toBe('BV1a-100-standard');
+    expect(brief.noteKey).toBe('BV1a-100-brief');
+    expect(standard.filePath).not.toEqual(brief.filePath);
+    expect(standard.filePath![1]).toContain('[standard]');
+    expect(brief.filePath![1]).toContain('[brief]');
+
+    const listed = await store.list({ bvid: 'BV1a' });
+    expect(listed.map((n) => n.style).sort()).toEqual(['brief', 'standard']);
+    expect((await db.noteIndex.toArray()).map((r) => r.noteKey).sort()).toEqual([
+      'BV1a-100-brief',
+      'BV1a-100-standard',
+    ]);
+    expect(noteFileAt(standard.filePath!).content).toContain('noteKey: BV1a-100-standard');
+    expect(noteFileAt(brief.filePath!).content).toContain('noteKey: BV1a-100-brief');
+  });
+
+  it('保存一种风格不会改动另一种风格的内容', async () => {
+    const standard = await store.create(input({ style: 'standard', contentMd: '# 标准' }));
+    const brief = await store.create(input({ style: 'brief', contentMd: '# 速览' }));
+    clock = 2_000;
+
+    await store.save(standard.noteKey, { contentMd: '# 标准 v2' }, { expectedRev: standard.rev });
+
+    expect((await store.get(standard.noteKey))!.contentMd).toBe('# 标准 v2');
+    const briefAfter = (await store.get(brief.noteKey))!;
+    expect(briefAfter.contentMd).toBe('# 速览');
+    expect(briefAfter.rev).toBe(brief.rev);
+  });
+
+  it('改风格撞已有同风格笔记时拒绝覆盖', async () => {
+    const standard = await store.create(input({ style: 'standard', contentMd: '# 标准' }));
+    const brief = await store.create(input({ style: 'brief', contentMd: '# 速览' }));
+
+    await expect(
+      store.save(standard.noteKey, { style: 'brief' }, { expectedRev: standard.rev }),
+    ).rejects.toMatchObject({ kind: 'already-exists' });
+
+    expect((await store.get('BV1a-100-standard'))!.contentMd).toBe('# 标准');
+    expect((await store.get('BV1a-100-brief'))!.contentMd).toBe('# 速览');
+  });
+});
+
 describe('文件化笔记读取与保存', () => {
   it('保存后重新读取内容一致，rev/contentHash/索引同步更新', async () => {
     const note = await store.create(input());
