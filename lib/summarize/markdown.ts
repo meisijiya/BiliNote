@@ -1,6 +1,9 @@
 /** 分析结果 → Markdown（用于「存为笔记」，F-05）。时间戳保持 mm:ss 纯文本。 */
 import { formatTimestamp } from '../types';
 import type { AnalysisResult, ExtensionItem, VisualBlock } from './types';
+import { layoutSectionPoints } from './blocksLayout';
+import { reasoningEffortLabel } from '../llm/effort';
+import type { ReasoningEffort } from '../llm/client';
 
 /** GFM 表格单元格转义：竖线会拆列，换行会断行 */
 function cell(text: string): string {
@@ -61,6 +64,10 @@ export interface NoteMeta {
   owner?: string;
   url?: string;
   generatedAt?: Date;
+  /** 生成该笔记的模型（溯源，写在引言里） */
+  modelId?: string;
+  /** 生成时的思考程度；缺省 = 跟随模型配置 */
+  reasoningEffort?: ReasoningEffort;
 }
 
 /** YYYY-MM-DD HH:mm（本地时区） */
@@ -80,6 +87,15 @@ export function metaHeaderLines(meta: NoteMeta): string[] {
     .filter(Boolean)
     .join(' ｜ ');
   if (attribution) lines.push(`> ${attribution}`);
+  if (meta.modelId || meta.reasoningEffort) {
+    const provenance = [
+      meta.modelId ? `模型：${meta.modelId}` : '',
+      `思考：${reasoningEffortLabel(meta.reasoningEffort)}`,
+    ]
+      .filter(Boolean)
+      .join(' ｜ ');
+    lines.push(`> ${provenance}`);
+  }
   if (meta.generatedAt) lines.push(`> 生成于 ${formatDateTime(meta.generatedAt)}`);
   return lines;
 }
@@ -222,12 +238,14 @@ export function analysisToMarkdown(result: AnalysisResult, meta?: NoteMeta): str
         `### ${s.title}（${formatTimestamp(s.start)} - ${formatTimestamp(s.end)}）`,
         '',
       );
-      for (const p of s.points) {
-        lines.push(`- ${p}`);
+      // 块按与要点的语义/比例位置穿插到列表之间，与课程页共用同一顺序
+      for (const item of layoutSectionPoints(s.points, s.blocks ?? [])) {
+        if (item.kind === 'point') {
+          lines.push(`- ${item.text}`);
+        } else {
+          for (const b of item.blocks) lines.push(...blockLines(b));
+        }
       }
-      // 可视化块紧跟所属分段：笔记正文与课程页一样按内容位置穿插，
-      // 不再统一堆到文末；阅读器（Obsidian）也能直接看到块内容。
-      for (const b of s.blocks ?? []) lines.push(...blockLines(b));
       lines.push('');
     }
   }
