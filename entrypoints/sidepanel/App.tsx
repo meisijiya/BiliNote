@@ -40,8 +40,12 @@ import {
   detectExternalNotes,
   ensureTrashCleanup,
   noteStore,
+  listHistoryConflicts,
   prepareManualSync,
   rescanNotesDirectory,
+  resolveHistoryConflictEntry,
+  type HistoryConflict,
+  type HistoryConflictChoice,
   resolveNoteAccess,
   type ExternalNoteState,
   type NoteAccess,
@@ -267,6 +271,7 @@ export default function App() {
   const [allNotes, setAllNotes] = useState<NoteRecord[] | null>(null);
   /** 外部文件变化（重复 noteKey / 文件缺失 / blocks 可能过期）：打开笔记页时扫描 */
   const [externalIssues, setExternalIssues] = useState<ExternalNoteState[]>([]);
+  const [historyConflicts, setHistoryConflicts] = useState<HistoryConflict[]>([]);
 
   // ---- 当前视频的分析视图（按 视频+分P+风格 隔离） ----
   const currentKey = ctx && style ? viewKeyOf(ctx, style) : null;
@@ -724,12 +729,40 @@ export default function App() {
    * 外部文件变化检测（打开笔记页时）：扫描笔记目录，按 frontmatter 的 noteKey
    * 重新索引被外部重命名/新增的文件；重复键、缺失与 blocks 过期留给界面提示。
    */
+  const refreshHistoryConflicts = useCallback(async (): Promise<void> => {
+    try {
+      setHistoryConflicts(await listHistoryConflicts());
+    } catch {
+      // 权限/目录不可用时静默清空；下一次打开笔记页会重试
+      setHistoryConflicts([]);
+    }
+  }, []);
+
+  const onResolveHistoryConflict = useCallback(
+    async (conflict: HistoryConflict, choice: HistoryConflictChoice): Promise<void> => {
+      try {
+        await resolveHistoryConflictEntry(conflict, choice);
+        setNoteNotice(
+          choice === 'keep-legacy'
+            ? '已用旧副本覆盖该历史版本'
+            : '已删除旧副本，保留当前历史版本',
+        );
+      } catch (e) {
+        setNoteNotice(`处理历史版本冲突失败：${errorUserMessage(e)}`);
+      }
+      await refreshHistoryConflicts();
+    },
+    [refreshHistoryConflicts],
+  );
+
   const refreshExternalState = useCallback(async (): Promise<void> => {
     const access = await resolveNoteAccess().catch(() => null);
     if (!access || access.mode !== 'file') {
       setExternalIssues([]);
+      setHistoryConflicts([]);
       return;
     }
+    void refreshHistoryConflicts();
     try {
       const report = await detectExternalNotes();
       setExternalIssues(report.issues);
@@ -2108,6 +2141,8 @@ export default function App() {
             hasBinding={noteAccess?.mode === 'index-only'}
             onReauthorize={() => void onReauthorizeNotesDirectory()}
             onDismissNotice={() => setNoteNotice('')}
+            historyConflicts={historyConflicts}
+            onResolveHistoryConflict={onResolveHistoryConflict}
             onDraftChange={onDraftChange}
             onTogglePreview={() => setPreview((v) => !v)}
             onCloseNote={closeNoteDetail}

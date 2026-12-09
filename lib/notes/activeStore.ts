@@ -41,7 +41,13 @@ import {
 } from './scan';
 import type { NoteStore } from './types';
 import { collapseLegacyNoteKeys } from './legacyKeys';
-import { normalizeHistoryDirectories } from './historyMigration';
+import {
+  findHistoryConflicts,
+  normalizeHistoryDirectories,
+  resolveHistoryConflict,
+  type HistoryConflict,
+  type HistoryConflictChoice,
+} from './historyMigration';
 import { FileServiceError, type FileService } from './fileService';
 
 export type NoteStoreMode = 'file' | 'dexie-preview' | 'index-only';
@@ -199,6 +205,19 @@ export function removeExternalMissingIndex(noteKey: string): Promise<boolean> {
 /** 文件缺失：列出 `.history/<noteKey>/` 里的历史版本（只读展示） */
 export function externalNoteHistory(noteKey: string): Promise<NoteHistoryVersion[]> {
   return listNoteHistoryVersions(panelFileService(), noteKey);
+}
+
+// ---- 历史版本冲突（同名版本两处内容不同）：检测与用户处理 ----
+
+export async function listHistoryConflicts(): Promise<HistoryConflict[]> {
+  return findHistoryConflicts(panelFileService());
+}
+
+export async function resolveHistoryConflictEntry(
+  conflict: HistoryConflict,
+  choice: HistoryConflictChoice,
+): Promise<{ removedLegacyDir: boolean }> {
+  return resolveHistoryConflict(panelFileService(), conflict, choice);
 }
 
 const PREVIEW_READ_ONLY = '笔记目录未绑定：当前只能只读预览 Dexie 存量笔记，请先在设置页选择笔记目录';

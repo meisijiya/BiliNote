@@ -44,6 +44,10 @@ import {
   type TrashEntry,
 } from '../../lib/notes';
 import type { PendingNoteWriteCounts } from '../../lib/notes/pendingWrites';
+import type {
+  HistoryConflict,
+  HistoryConflictChoice,
+} from '../../lib/notes/historyMigration';
 import { reasoningEffortLabel } from '../../lib/llm';
 import {
   noteStyleLabel,
@@ -80,6 +84,12 @@ export interface NotesViewProps {
   onReauthorize: () => void;
   /** 关闭顶部提示横幅（提示不常驻） */
   onDismissNotice: () => void;
+  /** 旧键历史目录合并后仍冲突的版本；用户选择保留哪一份 */
+  historyConflicts: HistoryConflict[];
+  onResolveHistoryConflict: (
+    conflict: HistoryConflict,
+    choice: HistoryConflictChoice,
+  ) => Promise<void> | void;
   onDraftChange: (value: string) => void;
   onTogglePreview: () => void;
   onCloseNote: () => void;
@@ -353,10 +363,14 @@ export default function NotesView(props: NotesViewProps) {
     hasBinding,
     onReauthorize,
     onDismissNotice,
+    historyConflicts,
+    onResolveHistoryConflict,
   } = props;
 
   const [noteQuery, setNoteQuery] = useState('');
   const [trashOpen, setTrashOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyBusy, setHistoryBusy] = useState<string | null>(null);
   const [trashEntries, setTrashEntries] = useState<TrashEntry[] | null>(null);
   const [trashError, setTrashError] = useState('');
   const [trashBusy, setTrashBusy] = useState<string | null>(null);
@@ -397,6 +411,24 @@ export default function NotesView(props: NotesViewProps) {
   const canWriteNotes = noteAccess?.canWrite ?? true;
   const localBadge = persistBadge(noteAccess, saving, draft !== savedDraft);
   const remoteBadge = syncBadge(syncInfo, activeNote);
+
+  // 冲突全部处理完自动收起面板；列表刷新由 App 负责
+  useEffect(() => {
+    if (historyConflicts.length === 0) setHistoryOpen(false);
+  }, [historyConflicts.length]);
+
+  const conflictId = (c: HistoryConflict) => `${c.noteKey}:${c.name}`;
+  const resolveHistoryConflict = async (
+    conflict: HistoryConflict,
+    choice: HistoryConflictChoice,
+  ) => {
+    setHistoryBusy(conflictId(conflict));
+    try {
+      await onResolveHistoryConflict(conflict, choice);
+    } finally {
+      setHistoryBusy(null);
+    }
+  };
 
   const openTrash = async () => {
     setTrashOpen(true);
@@ -801,6 +833,55 @@ export default function NotesView(props: NotesViewProps) {
 
           {noteNotice && (
             <NoticeBanner text={noteNotice} className="mb-2" onDismiss={onDismissNotice} />
+          )}
+
+          {historyConflicts.length > 0 && (
+            <div className="mb-2 rounded-[10px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+              <div className="flex flex-wrap items-center gap-2">
+                <TriangleAlertIcon size={14} className="shrink-0" />
+                <span className="min-w-0 flex-1">
+                  历史版本有 {historyConflicts.length} 个同名冲突（旧键目录与当前目录内容不同）。
+                </span>
+                <Button variant="ghost" size="sm" onClick={() => setHistoryOpen((v) => !v)}>
+                  {historyOpen ? '收起' : '处理'}
+                </Button>
+              </div>
+              {historyOpen && (
+                <div className="mt-2 space-y-2">
+                  {historyConflicts.map((conflict) => (
+                    <div
+                      key={conflictId(conflict)}
+                      className="rounded-lg border border-line dark:border-line-dark bg-card dark:bg-card-dark p-2.5"
+                    >
+                      <p className="truncate font-mono text-[11px] text-ink-2 dark:text-ink-2-dark">
+                        {conflict.noteKey} · {conflict.name}
+                      </p>
+                      <p className="mt-0.5 truncate text-[11px] text-ink-3 dark:text-ink-3-dark">
+                        旧副本：{conflict.legacyPath.slice(0, -1).join('/')}
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={historyBusy === conflictId(conflict)}
+                          onClick={() => void resolveHistoryConflict(conflict, 'keep-canonical')}
+                        >
+                          保留当前
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={historyBusy === conflictId(conflict)}
+                          onClick={() => void resolveHistoryConflict(conflict, 'keep-legacy')}
+                        >
+                          用旧副本覆盖
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
 
           {noteConflict && !activeNote && (
