@@ -777,6 +777,7 @@ export default function App() {
       }
       setRebindMessage({ kind: 'ok', text: `${parts.join('；')}。` });
       setNoteNotice('');
+      void browser.runtime.sendMessage({ type: 'bindingChanged' }).catch(() => {});
 
       setNoteAccess(await resolveNoteAccess());
       // 新目录可能带进来重复 noteKey / blocks 过期：扫描后同样标出来
@@ -820,6 +821,7 @@ export default function App() {
         text: `已重新授权「${status.directoryName ?? '笔记目录'}」并恢复 ${result.indexed} 篇笔记。`,
       });
       setNoteNotice('');
+      void browser.runtime.sendMessage({ type: 'bindingChanged' }).catch(() => {});
       setNoteAccess(await resolveNoteAccess());
       await refreshExternalState();
       await reloadNoteList();
@@ -1072,6 +1074,16 @@ export default function App() {
         saveToastTimer.current = setTimeout(() => setSaveToast(null), 3500);
         return;
       }
+      if (m?.type === 'bindingChanged') {
+        // 设置页绑定/重新授权后，面板的访问模式与列表即时刷新
+        void (async () => {
+          setNoteAccess(await resolveNoteAccess().catch(() => null));
+          const c = ctxRef.current;
+          if (c) await loadNotes(c.bvid);
+          else await loadAllNotes();
+        })();
+        return;
+      }
       if (m?.type !== 'noteChanged') return;
       const c = ctxRef.current;
       if (c) void loadNotes(c.bvid);
@@ -1097,7 +1109,7 @@ export default function App() {
     };
     browser.runtime.onMessage.addListener(listener);
     return () => browser.runtime.onMessage.removeListener(listener);
-  }, [loadNotes, refreshSyncInfo]);
+  }, [loadNotes, loadAllNotes, refreshSyncInfo]);
 
   /** 「查看」写入回执：切到笔记 Tab 并按 noteKey 打开对应笔记 */
   const openNotes = useCallback(

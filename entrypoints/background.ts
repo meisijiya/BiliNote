@@ -1423,6 +1423,10 @@ export default defineBackground(() => {
             sendResponse({ ok: true, data: await flushPendingNoteWrites() });
             return;
           }
+          case 'bindingChanged': {
+            sendResponse({ ok: true, data: null });
+            return;
+          }
           case 'getAnalysisJob': {
             const style = isNoteStyle(msg.style) ? msg.style : 'standard';
             const job = analysisJobs.get(jobKeyOf(msg.bvid, msg.p || 1, style));
