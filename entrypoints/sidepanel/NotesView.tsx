@@ -422,6 +422,15 @@ export default function NotesView(props: NotesViewProps) {
     conflict: HistoryConflict,
     choice: HistoryConflictChoice,
   ) => {
+    // 两个动作都不可逆：与回收站「永久删除」一致，先确认再执行
+    const label = `${conflict.noteKey} · ${conflict.name}`;
+    const confirmed =
+      choice === 'keep-canonical'
+        ? window.confirm(`删除旧副本「${label}」？此操作不可恢复（当前版本保留）。`)
+        : window.confirm(
+            `用旧副本覆盖「${label}」的当前版本？当前版本会被替换，此操作不可恢复。`,
+          );
+    if (!confirmed) return;
     setHistoryBusy(conflictId(conflict));
     try {
       await onResolveHistoryConflict(conflict, choice);
