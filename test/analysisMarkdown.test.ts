@@ -212,6 +212,59 @@ describe('analysisToMarkdown 可视化块导出安全', () => {
     expect(segments![2].markdown).toContain('## 重点 / 难点');
   });
 
+  it('块数组顺序与正文顺序不一致时仍按文档位置切段（不回落到文末）', () => {
+    const blocks = [
+      { type: 'callout' as const, title: '结论', body: '结论内容' },
+      { type: 'callout' as const, title: '前提', body: '前提内容' },
+    ];
+    const md = [
+      '# 笔记',
+      '',
+      '- **前提**：前提内容',
+      '',
+      '- 中间要点',
+      '',
+      '- **结论**：结论内容',
+      '',
+    ].join('\n');
+
+    const segments = splitContentByBlocks(md, blocks);
+    expect(segments).toBeDefined();
+    const titles = segments!
+      .filter((s) => s.blocks.length > 0)
+      .map((s) => s.blocks[0].title);
+    expect(titles).toEqual(['前提', '结论']);
+    expect(segments!.at(-1)!.blocks).toEqual([]);
+  });
+
+  it('布局把后一个块排到前面时，Markdown 与切段结果仍一致', () => {
+    const result = makeResult({
+      sections: [
+        {
+          title: 'S',
+          start: 0,
+          end: 60,
+          points: ['先讲前提条件', '中间过渡', '最后给结论'],
+          blocks: [
+            { type: 'callout', title: '结论', body: '结论内容' },
+            { type: 'callout', title: '前提', body: '前提内容' },
+          ],
+        },
+      ],
+    });
+    const blocks = result.sections[0].blocks!;
+    const md = analysisToMarkdown(result);
+    // 块 B（前提）匹配第 1 条要点，排在块 A（结论）前面
+    expect(md.indexOf('前提内容')).toBeLessThan(md.indexOf('结论内容'));
+
+    const segments = splitContentByBlocks(md, blocks);
+    expect(segments).toBeDefined();
+    const titles = segments!
+      .filter((s) => s.blocks.length > 0)
+      .map((s) => s.blocks[0].title);
+    expect(titles).toEqual(['前提', '结论']);
+  });
+
   it('块文本找不到时 splitContentByBlocks 返回 undefined（旧笔记回落到整体剥离）', () => {
     expect(splitContentByBlocks('- 要点\n', [{ type: 'callout', body: '不存在' }])).toBeUndefined();
     expect(splitContentByBlocks('- 要点\n', [])).toBeUndefined();
