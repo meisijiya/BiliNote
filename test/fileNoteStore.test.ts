@@ -434,20 +434,16 @@ describe('目标文件名被占用', () => {
     expect(await files().readText(path)).toContain('用户自己的 Markdown');
   });
 
-  it('同名文件就是这份笔记但索引丢失：纳入索引并覆盖，旧版本进历史', async () => {
+  it('同名文件就是这份笔记但索引丢失：抛冲突，交给调用方合并后再覆盖', async () => {
     const ownMeta = { ...foreignMeta('BV1a-100'), bvid: 'BV1a', cid: 100, title: '课程 · P1 入门' };
     await files().writeText(path, serializeNoteFile(createNoteFile(ownMeta, '# 旧正文')));
 
-    const note = await store.create(input({ contentMd: '# 新正文' }));
-
-    expect(note.noteKey).toBe('BV1a-100');
-    expect(note.filePath).toEqual(path);
-    expect(await files().readText(path)).toContain('# 新正文');
-    expect(await db.noteIndex.get('BV1a-100')).toBeDefined();
-
-    const historyDir = dir.children.get('.history')?.children.get('BV1a-100');
-    const archived = [...(historyDir?.files.values() ?? [])].map((f) => f.content).join('\n');
-    expect(archived).toContain('# 旧正文');
+    await expect(store.create(input({ contentMd: '# 新正文' }))).rejects.toMatchObject({
+      name: 'NoteFileConflictError',
+    });
+    // 不在这里静默覆盖：旧正文与可能的问答小节必须由调用方合并
+    expect(await files().readText(path)).toContain('# 旧正文');
+    expect(await db.noteIndex.get('BV1a-100')).toBeUndefined();
   });
 });
 
