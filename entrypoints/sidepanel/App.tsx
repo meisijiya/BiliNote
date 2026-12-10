@@ -2324,6 +2324,7 @@ export default function App() {
             onSync={(force) => void syncNow(force)}
             onDelete={(note) => void removeNote(note)}
             onRebind={() => void onRebindNotesDirectory()}
+            onDismissRebindMessage={() => setRebindMessage(null)}
             onOpenExternalNote={openDetailNote}
             onNotesChanged={reloadNoteList}
             onRestoreVersion={restoreNoteVersion}

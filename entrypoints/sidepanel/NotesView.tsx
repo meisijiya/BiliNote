@@ -61,7 +61,6 @@ import type {
 } from '../../lib/notes/historyMigration';
 import {
   addDismissedIssues,
-  clearDismissedIssues,
   loadDismissedIssues,
 } from '../../lib/notes/dismissedIssues';
 import { reasoningEffortLabel } from '../../lib/llm';
@@ -115,6 +114,8 @@ export interface NotesViewProps {
   onSync: (force: boolean) => void;
   onDelete: (note: NoteRecord) => void;
   onRebind: () => void;
+  /** 关闭一次性的重绑/扫描结果提示（App 清空状态，切换页面不重复） */
+  onDismissRebindMessage: () => void;
   onOpenExternalNote: (noteKey: string) => void;
   onNotesChanged: () => Promise<void>;
   /** 用历史版本替换当前正文；当前版本会先归档进 .history/ */
@@ -280,6 +281,7 @@ function NotesRebindPrompt({
   hasBinding,
   dismissed,
   onDismiss,
+  onDismissMessage,
   onRebind,
   onReauthorize,
 }: {
@@ -291,23 +293,22 @@ function NotesRebindPrompt({
   /** 目录问题提示是否已被用户关闭（由 NotesView 按 mode 持久化） */
   dismissed: boolean;
   onDismiss(): void;
+  /** 一次性的重绑/扫描结果：关闭时直接从 App 状态清掉，不暂存 */
+  onDismissMessage(): void;
   onRebind(): void;
   onReauthorize(): void;
 }) {
-  /** 操作结果是一次性反馈：新结果出现时重新展示 */
-  const [messageDismissed, setMessageDismissed] = useState(false);
-  useEffect(() => setMessageDismissed(false), [message]);
   const needsRebind = mode !== 'file';
   const showProblem = needsRebind && !dismissed;
-  const showMessage = !!message && !messageDismissed;
+  const showMessage = !!message;
   if (!showProblem && !showMessage) return null;
   return (
     <div className="relative mb-2 rounded-[10px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 pr-7 text-xs">
       <button
         type="button"
         onClick={() => {
-          onDismiss();
-          setMessageDismissed(true);
+          if (showProblem) onDismiss();
+          onDismissMessage();
         }}
         title="关闭提示"
         className="absolute right-2 top-2 cursor-pointer text-amber-600/70 transition-colors hover:text-amber-700 dark:text-amber-400/70 dark:hover:text-amber-300"
@@ -619,11 +620,6 @@ export default function NotesView(props: NotesViewProps) {
   const dismissIssue = (key: string) => persistDismissed([key]);
   const dismissAllIssues = () =>
     persistDismissed(visibleExternalIssues.map(externalIssueKey));
-  const restoreDismissedIssues = () => {
-    setDismissedIssues(new Set());
-    void clearDismissedIssues().catch(() => {});
-  };
-
   const canReadNotes = noteAccess?.canReadContent ?? true;
   const canWriteNotes = noteAccess?.canWrite ?? true;
   const localBadge = persistBadge(noteAccess, saving, draft !== savedDraft);
@@ -879,6 +875,7 @@ export default function NotesView(props: NotesViewProps) {
                 hasBinding={hasBinding}
                 dismissed={isRebindDismissed(noteAccess.mode)}
                 onDismiss={() => dismissRebind(noteAccess.mode)}
+                onDismissMessage={props.onDismissRebindMessage}
                 onRebind={props.onRebind}
                 onReauthorize={onReauthorize}
               />
@@ -1262,6 +1259,7 @@ export default function NotesView(props: NotesViewProps) {
               hasBinding={hasBinding}
               dismissed={isRebindDismissed(noteAccess.mode)}
               onDismiss={() => dismissRebind(noteAccess.mode)}
+              onDismissMessage={props.onDismissRebindMessage}
               onRebind={props.onRebind}
               onReauthorize={onReauthorize}
             />
@@ -1324,16 +1322,6 @@ export default function NotesView(props: NotesViewProps) {
               >
                 <Trash2Icon size={12} /> 回收站
               </Button>
-              {dismissedIssues !== null && dismissedIssues.size > 0 && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={restoreDismissedIssues}
-                  title="重新显示已关闭的外部文件变化提示"
-                >
-                  显示已关闭 ({dismissedIssues.size})
-                </Button>
-              )}
               <Button
                 variant="ghost"
                 size="sm"
