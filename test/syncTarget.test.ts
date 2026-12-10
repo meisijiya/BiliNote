@@ -9,6 +9,7 @@ vi.mock('wxt/browser', async () => (await import('./mockBrowser')).createBrowser
 import {
   db,
   getConnectorSync,
+  getNotionMapping,
   saveNotionConfig,
   saveNotionMapping,
   type NotionMappingRow,
@@ -27,6 +28,7 @@ import { computeContentHash } from '../lib/notes/contentHash';
 import { createNotionSyncStorage } from '../lib/connectors/notionConnector';
 import { createFileNoteStore } from '../lib/notes/fileNoteStore';
 import type { NoteRecord, NoteStore } from '../lib/notes/types';
+import { syncNoteToNotion, type NotionClient } from '../lib/notion';
 import { fakeDirectoryHandle, type FakeDirectoryHandle } from './fakeDirectoryHandle';
 
 const BVID = 'BV1x';
@@ -73,6 +75,53 @@ async function seedNoteFile(contentMd = '# 笔记内容'): Promise<NoteRecord> {
 
 function syncDeps(extra: SyncTargetDeps = {}): SyncTargetDeps {
   return { noteStore: store, ...extra };
+}
+
+/** 内存版 Notion 客户端：页面、子块与最后编辑时间留在内存，用于全链路两轮同步 */
+function fakeNotionClient() {
+  let seq = 0;
+  const stamp = '2026-01-01T00:00:00.000Z';
+  const pages = new Map<string, { id: string; title: string; lastEditedTime: string }>();
+  const children = new Map<string, string[]>();
+  const appendCalls: unknown[][] = [];
+  const client: NotionClient = {
+    async validateToken() {
+      throw new Error('unused');
+    },
+    async searchPages() {
+      return [];
+    },
+    async getPage(pageId) {
+      const page = pages.get(pageId);
+      if (!page) throw new Error(`missing page: ${pageId}`);
+      return page;
+    },
+    async createPage({ parentPageId, title }) {
+      void parentPageId;
+      const id = `page-${(seq += 1)}`;
+      pages.set(id, { id, title, lastEditedTime: stamp });
+      children.set(id, []);
+      return { id };
+    },
+    async updatePageTitle(pageId, title) {
+      const page = pages.get(pageId);
+      if (page) page.title = title;
+    },
+    async listChildren(blockId) {
+      return (children.get(blockId) ?? []).map((id) => ({ id }));
+    },
+    async archiveBlock(blockId) {
+      for (const list of children.values()) {
+        const index = list.indexOf(blockId);
+        if (index >= 0) list.splice(index, 1);
+      }
+    },
+    async appendBlocks(pageId, blocks) {
+      appendCalls.push(blocks);
+      children.get(pageId)?.push(`block-${(seq += 1)}`);
+    },
+  };
+  return { client, appendCalls };
 }
 
 async function seedBridgeProfile() {
@@ -337,6 +386,47 @@ describe('syncNoteToTarget 路由（文件是正文来源）', () => {
     expect(row?.contentHash).toBe(
       computeContentHash({ meta: current, body: current.contentMd, blocks: current.blocks }),
     );
+  });
+
+  it('notion：全链路两轮同步——外部改正文后重推并更新映射，第三轮跳过', async () => {
+    const note = await seedNoteFile();
+    await saveConnectorProfile({
+      kind: 'notion',
+      name: 'Notion',
+      status: 'stable',
+      config: { binding: 'notionConfig' },
+    });
+    await saveNotionConfig({ token: 'tok', rootPageId: 'root-1' });
+    const { client, appendCalls } = fakeNotionClient();
+    const storage = createNotionSyncStorage({ noteStore: store });
+    const notionSync = (key: string, force?: boolean) =>
+      syncNoteToNotion({
+        client,
+        rootPageId: 'root-1',
+        noteKey: key,
+        force,
+        storage,
+      });
+    const deps = syncDeps({ notionSync });
+
+    const first = await syncNoteToTarget(NOTE_KEY, { deps });
+    expect(first.skipped).toBeUndefined();
+    const firstHash = (await getNotionMapping(NOTE_KEY))?.contentHash;
+    expect(firstHash).toBeTruthy();
+
+    // 外部编辑器只改正文，不更新 frontmatter 的 contentHash
+    const text = await files.readText(note.filePath!);
+    await files.writeText(note.filePath!, text.replace('# 笔记内容', '# 外部正文'));
+
+    const second = await syncNoteToTarget(NOTE_KEY, { deps });
+    expect(second.skipped).toBeUndefined();
+    const secondHash = (await getNotionMapping(NOTE_KEY))?.contentHash;
+    expect(secondHash).not.toBe(firstHash);
+    expect(JSON.stringify(appendCalls[1])).toContain('外部正文');
+
+    const third = await syncNoteToTarget(NOTE_KEY, { deps });
+    expect(third.skipped).toBe(true);
+    expect(appendCalls).toHaveLength(2);
   });
 
   it('notion：换了根页面（scope 不一致）→ 不跳过，重建页面树', async () => {
