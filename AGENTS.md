@@ -8,7 +8,7 @@ BiliNote 是一个 local-first、BYOK 的 Chrome MV3 扩展（WXT + React + Type
 - 模型（OpenAI-compatible）、语音转写（STT）、知识库同步全部由用户配置，请求从 Service Worker 直连。
 - 字幕优先读 B 站已有字幕；无字幕时只有用户主动点击才走 STT（Beta，单文件 ≤ 25MB，不分段）。
 - 本地笔记是 source of truth，外部知识库（Notion / ima / 语雀 / MCP / Obsidian Local REST API / 本地 Bridge）是派生产物。
-- 当前版本 0.2.0，pre-alpha。
+- 当前版本 0.3.0，pre-alpha。
 
 ## Architecture & Data Flow
 

@@ -27,7 +27,7 @@ An open-source, local-first, BYOK browser extension. It prefers existing video s
 > BiliNote reads subtitles already provided by Bilibili by default and never downloads or uploads media automatically. Only when no subtitle is available and the user clicks “Use speech-to-text (Beta)” does the extension temporarily fetch the lowest-bitrate DASH audio for the current part, or fall back to an MP4 mixed stream when DASH is unavailable, and send that file to a user-configured STT service (OpenAI-compatible endpoint or Alibaba Cloud Bailian). Phase 1 supports one file only and does not split longer media; provider-specific duration/size limits are shown in Options.
 
 > [!NOTE]
-> This document covers `v0.2.0` and the current `main`. Version `v0.2.0` adds co-existing note styles, visual blocks, concurrent analysis with resume after service-worker suspension, Obsidian writes through the Local REST API, and ima's current API fields. It remains a pre-alpha release intended for developers and early adopters.
+> This document covers `v0.3.0` and the current `main`. Version `v0.3.0` persists notes as Markdown files in a user-chosen directory (frontmatter plus an optional visual-blocks sidecar), adds full-page note reading, external-file change handling, and history version viewing/restoring/clearing, and fixes manual sync detection of body changes plus Notion mapping updates. It remains a pre-alpha release intended for developers and early adopters.
 
 ## What is BiliNote?
 
