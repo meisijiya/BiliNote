@@ -19,6 +19,7 @@
  *
  * 失败隔离：单条失败只进 `failures`，不改动源数据，直接重跑即可重试。
  */
+import { errorMessage } from '../errorMessage';
 import type { EntityTable } from 'dexie';
 import type { ChatSession } from '../chat/types';
 import type {
@@ -136,9 +137,6 @@ export async function buildNoteKeyMap(
   return map;
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
-}
 
 /** 历史目录里的文件名集合；目录不存在视为空（首次迁移的正常情况） */
 async function listHistoryNames(
@@ -153,7 +151,7 @@ async function listHistoryNames(
         .map((entry) => entry.path[entry.path.length - 1]!),
     );
   } catch (error) {
-    if (error instanceof FileServiceError && error.code === 'not-found') return new Set();
+    if (error instanceof FileServiceError && error.kind === 'not-found') return new Set();
     throw error;
   }
 }
@@ -165,7 +163,7 @@ async function readOptional(
   try {
     return await files.readText([...path]);
   } catch (error) {
-    if (error instanceof FileServiceError && error.code === 'not-found') return undefined;
+    if (error instanceof FileServiceError && error.kind === 'not-found') return undefined;
     throw error;
   }
 }
@@ -347,7 +345,7 @@ export async function migrateNoteVersions(
           noteKey,
           status: 'failed',
           message: `${
-            error instanceof FileServiceError ? error.code : 'io'
+            error instanceof FileServiceError ? error.kind : 'io'
           }: ${errorMessage(error)}`,
         });
       }

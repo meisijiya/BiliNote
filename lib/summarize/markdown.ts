@@ -58,7 +58,7 @@ function blockLines(b: VisualBlock): string[] {
 }
 
 /** 笔记元信息头（可选；保持单参调用兼容） */
-export interface NoteMeta {
+export interface NoteHeaderMeta {
   videoTitle: string;
   partLabel?: string;
   owner?: string;
@@ -77,7 +77,7 @@ function formatDateTime(d: Date): string {
 }
 
 /** 元信息头：引用块（视频 / UP 主与链接 / 生成时间），字段缺失则省略对应段 */
-export function metaHeaderLines(meta: NoteMeta): string[] {
+export function metaHeaderLines(meta: NoteHeaderMeta): string[] {
   const lines: string[] = [];
   lines.push(`> 视频：${meta.videoTitle}${meta.partLabel ? ` · ${meta.partLabel}` : ''}`);
   const attribution = [
@@ -230,7 +230,7 @@ export function syncMarkdown(contentMd: string, blocks?: VisualBlock[]): string 
   return `${stripped}\n\n${blocksToMarkdown(blocks)}`;
 }
 
-export function analysisToMarkdown(result: AnalysisResult, meta?: NoteMeta): string {
+export function analysisToMarkdown(result: AnalysisResult, meta?: NoteHeaderMeta): string {
   const header = meta ? [...metaHeaderLines(meta), ''] : [];
 
   if (result.rawMarkdown) return [...header, result.rawMarkdown].join('\n').trim() + '\n';

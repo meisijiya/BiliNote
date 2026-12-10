@@ -17,7 +17,7 @@ import {
   readNoteMeta,
   type NoteFrontmatterMeta,
 } from './frontmatter';
-import { buildNoteIndexRow } from './noteIndexRow';
+import { buildNoteIndexRow, noteDisplayFields } from './noteIndexRow';
 import { canonicalNoteKey, makeNoteKey } from './noteKey';
 import { buildNoteFilePaths } from './safeSegment';
 import { moveNoteToTrash } from './trash';
@@ -77,26 +77,9 @@ function toRecord(
 ): NoteRecord {
   return {
     noteKey,
-    bvid: meta.bvid,
-    cid: meta.cid,
-    style: meta.style,
-    title: meta.title,
-    ...(meta.partTitle !== undefined ? { partTitle: meta.partTitle } : {}),
-    ...(meta.owner !== undefined ? { owner: meta.owner } : {}),
-    ...(meta.cover !== undefined ? { cover: meta.cover } : {}),
-    ...(meta.duration !== undefined ? { duration: meta.duration } : {}),
-    ...(meta.modelId !== undefined ? { modelId: meta.modelId } : {}),
-    ...(meta.reasoningEffort !== undefined
-      ? { reasoningEffort: meta.reasoningEffort }
-      : {}),
-    template: meta.template,
-    source: meta.source,
+    ...noteDisplayFields(meta),
     // 本地已落盘；dirty 只表示尚未推送到外部知识库
     dirty: true,
-    rev: meta.rev,
-    createdAt: meta.createdAt,
-    updatedAt: meta.updatedAt,
-    contentHash: meta.contentHash,
     filePath,
     contentMd,
     ...(blocks && blocks.length > 0 ? { blocks } : {}),
@@ -107,28 +90,15 @@ function toRecord(
 function metaOnlyRecord(row: NoteIndexRow): NoteRecord {
   return {
     noteKey: row.noteKey,
-    bvid: row.bvid,
-    cid: row.cid,
-    style: row.style,
-    title: row.title,
-    template: row.template,
-    source: row.source,
+    ...noteDisplayFields(row),
     dirty: true,
-    rev: row.rev,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    contentHash: row.contentHash,
-    ...(row.modelId !== undefined ? { modelId: row.modelId } : {}),
-    ...(row.reasoningEffort !== undefined
-      ? { reasoningEffort: row.reasoningEffort }
-      : {}),
     filePath: row.path,
     contentMd: '',
   };
 }
 
 function isNotFound(error: unknown): boolean {
-  return error instanceof FileServiceError && error.code === 'not-found';
+  return error instanceof FileServiceError && error.kind === 'not-found';
 }
 
 /** 读到的笔记文件 + 对照索引所需的元数据 */
@@ -316,7 +286,7 @@ export function createFileNoteStore(deps: FileNoteStoreDeps): NoteStore {
           // 冲突：目标文件已存在；invalid-request：目标文件没有 BiliNote frontmatter
           const isCollision =
             error instanceof FileConflictError ||
-            (error instanceof FileServiceError && error.code === 'invalid-request');
+            (error instanceof FileServiceError && error.kind === 'invalid-request');
           if (!isCollision) throw error;
           const latest = error instanceof FileConflictError ? error.latest : undefined;
           const existingDoc = latest ? parseNoteFile(latest) : undefined;

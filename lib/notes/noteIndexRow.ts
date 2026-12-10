@@ -5,14 +5,32 @@
 import type { NoteIndexRow } from '../storage/db';
 import type { NoteFrontmatterMeta } from './frontmatter';
 
-export function buildNoteIndexRow(
-  meta: NoteFrontmatterMeta,
-  path: string[],
-  hasBlocks: boolean,
-  indexedAt: number,
-): NoteIndexRow {
+/**
+ * 展示元数据（正文之外、列表与文件都需要的字段）。
+ * 文件记录与索引行共用同一份映射，避免字段漂移；可选字段缺失时键也省略。
+ */
+export type NoteDisplayMeta = Pick<
+  NoteFrontmatterMeta,
+  | 'bvid'
+  | 'cid'
+  | 'style'
+  | 'title'
+  | 'template'
+  | 'source'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'rev'
+  | 'contentHash'
+> &
+  Partial<
+    Pick<
+      NoteFrontmatterMeta,
+      'partTitle' | 'owner' | 'cover' | 'duration' | 'modelId' | 'reasoningEffort'
+    >
+  >;
+
+export function noteDisplayFields(meta: NoteDisplayMeta): NoteDisplayMeta {
   return {
-    noteKey: meta.noteKey,
     bvid: meta.bvid,
     cid: meta.cid,
     style: meta.style,
@@ -31,6 +49,18 @@ export function buildNoteIndexRow(
     updatedAt: meta.updatedAt,
     rev: meta.rev,
     contentHash: meta.contentHash,
+  };
+}
+
+export function buildNoteIndexRow(
+  meta: NoteFrontmatterMeta,
+  path: string[],
+  hasBlocks: boolean,
+  indexedAt: number,
+): NoteIndexRow {
+  return {
+    noteKey: meta.noteKey,
+    ...noteDisplayFields(meta),
     path,
     hasBlocks,
     indexedAt,

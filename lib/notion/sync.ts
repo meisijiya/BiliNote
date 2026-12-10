@@ -24,6 +24,7 @@
  * 其中的课程页/章节页 id；否则在该根页面下重建页面树并写入新映射 —— 旧根页面
  * 下的既有内容不动。
  */
+import { errorMessage as errorText } from '../errorMessage';
 import type { NoteRow, NotionMappingRow } from '../storage/db';
 import { NotionError, type NotionClient } from './client';
 import { markdownToNotionBlocks } from './markdown';
@@ -58,10 +59,6 @@ export interface SyncNoteParams {
   storage: SyncStorage;
 }
 
-function errorText(e: unknown): string {
-  if (e instanceof NotionError) return e.userMessage;
-  return (e as Error).message ?? String(e);
-}
 
 /**
  * 同步单份笔记到 Notion。任何结果（含冲突 / 失败）都会写入映射表并返回；

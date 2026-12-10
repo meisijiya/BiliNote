@@ -348,7 +348,7 @@ describe('createBindingCopyHandler 复制校验通过后才提交新绑定', () 
       clearTarget,
     });
 
-    await expect(handler()).rejects.toMatchObject({ code: 'needs-permission' });
+    await expect(handler()).rejects.toMatchObject({ kind: 'needs-permission' });
     expect(commitBinding).not.toHaveBeenCalled();
     expect(clearTarget).not.toHaveBeenCalled();
   });
@@ -360,7 +360,7 @@ describe('createBindingCopyHandler 复制校验通过后才提交新绑定', () 
       loadTarget: async () => rowOf(root, '旧目录'),
     });
 
-    await expect(handler()).rejects.toMatchObject({ code: 'invalid-request' });
+    await expect(handler()).rejects.toMatchObject({ kind: 'invalid-request' });
   });
 
   it('没有候选目录 → invalid-request；没有旧绑定 → unconfigured', async () => {
@@ -368,12 +368,12 @@ describe('createBindingCopyHandler 复制校验通过后才提交新绑定', () 
       loadSource: async () => rowOf(sourceRoot(), '旧目录'),
       loadTarget: async () => null,
     });
-    await expect(noCandidate()).rejects.toMatchObject({ code: 'invalid-request' });
+    await expect(noCandidate()).rejects.toMatchObject({ kind: 'invalid-request' });
 
     const noSource = createBindingCopyHandler({
       loadSource: async () => null,
       loadTarget: async () => rowOf(targetRoot(), '新目录'),
     });
-    await expect(noSource()).rejects.toMatchObject({ code: 'unconfigured' });
+    await expect(noSource()).rejects.toMatchObject({ kind: 'unconfigured' });
   });
 });

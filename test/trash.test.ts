@@ -139,7 +139,7 @@ describe('删除整组移入回收站', () => {
     const row = (await db.noteIndex.get(note.noteKey))!;
     dir.children.get(videoDir)!.removeError = new Error('磁盘只读');
 
-    await expect(store.remove(note.noteKey)).rejects.toMatchObject({ code: 'io' });
+    await expect(store.remove(note.noteKey)).rejects.toMatchObject({ kind: 'io' });
 
     expect(await db.noteIndex.get(note.noteKey)).toEqual(row);
     expect(dir.children.get(videoDir)!.files.get(fileName)!.content).toContain('# 正文');
@@ -195,7 +195,7 @@ describe('恢复与永久删除', () => {
     expect(parseNoteFile(text)).toBeDefined();
 
     await expect(restoreTrashNote(deps(), `5000-${note.noteKey}`)).rejects.toMatchObject({
-      code: 'already-exists',
+      kind: 'already-exists',
     });
     expect(await listTrashNotes(deps())).toHaveLength(1);
     expect(await service.readText(note.filePath!)).toBe('# 外部新建的笔记');
@@ -264,7 +264,7 @@ describe('30 天自动清理', () => {
       skipped: true,
     });
     await expect(listTrashNotes({ files: denied, index: db.noteIndex })).rejects.toMatchObject({
-      code: 'needs-permission',
+      kind: 'needs-permission',
     });
   });
 });

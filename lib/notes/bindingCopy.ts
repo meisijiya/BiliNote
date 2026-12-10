@@ -11,6 +11,7 @@
  *
  * 该模块不碰 FSA 之外的依赖，目录句柄与 commit/reindex 全部注入，测试用 fake 目录。
  */
+import { errorMessage as errorText } from '../errorMessage';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import {
@@ -99,9 +100,8 @@ export interface ChangeBindingReport extends CopyReport {
 }
 
 /**
- * 切换后的索引重建接入点：扫描新笔记目录、重建 `noteIndex`。
- * #13 的 `scanNotesDirectory` 合并后在这里接入；在此之前索引只含相对路径，
- * 旧索引在新绑定下仍可解析（`hasBlocks` 等元数据不受目录影响）。
+ * 切换后的索引重建接入点：扫描新笔记目录、重建 `noteIndex`（`bindingCopyService`
+ * 复制成功后调用，见 `ReindexAfterCopy`）。
  */
 export type ReindexAfterCopy = (notesDir: NotesDirectoryHandle) => Promise<void>;
 
@@ -140,9 +140,6 @@ function defaultYield(): Promise<void> {
   return promise;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
-}
 
 function labelOf(path: readonly string[]): string {
   return path.join('/');

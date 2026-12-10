@@ -62,7 +62,7 @@ describe('文件读写往返', () => {
 
     await expect(service.readText('missing.md')).rejects.toMatchObject({
       name: 'FileServiceError',
-      code: 'not-found',
+      kind: 'not-found',
     });
     await expect(service.readText('missing.md')).rejects.toThrow(/missing\.md/);
   });
@@ -103,7 +103,7 @@ describe('列目录', () => {
     const service = serviceOf(fakeDirectoryHandle());
 
     await expect(service.listDirectory('missing')).rejects.toMatchObject({
-      code: 'not-found',
+      kind: 'not-found',
     });
   });
 
@@ -111,7 +111,7 @@ describe('列目录', () => {
     // 模拟缺少 values() 的运行时
     const service = serviceOf(fakeDirectoryHandle({ withoutValues: true }));
 
-    await expect(service.listDirectory()).rejects.toMatchObject({ code: 'unsupported' });
+    await expect(service.listDirectory()).rejects.toMatchObject({ kind: 'unsupported' });
   });
 });
 
@@ -122,7 +122,7 @@ describe('删除', () => {
 
     await service.remove('a.md');
 
-    await expect(service.readText('a.md')).rejects.toMatchObject({ code: 'not-found' });
+    await expect(service.readText('a.md')).rejects.toMatchObject({ kind: 'not-found' });
   });
 
   it('递归删除目录，非递归删除非空目录失败', async () => {
@@ -130,7 +130,7 @@ describe('删除', () => {
     const service = serviceOf(dir);
     await service.writeText('course/part.md', 'p');
 
-    await expect(service.remove('course')).rejects.toMatchObject({ code: 'io' });
+    await expect(service.remove('course')).rejects.toMatchObject({ kind: 'io' });
     await service.remove('course', { recursive: true });
 
     expect(entryPaths(await service.listDirectory())).toEqual([]);
@@ -171,7 +171,7 @@ describe('串行写队列', () => {
     const failed = service.writeText('a.md', 'new a');
     const next = service.writeText('b.md', 'new b');
 
-    await expect(failed).rejects.toMatchObject({ code: 'io' });
+    await expect(failed).rejects.toMatchObject({ kind: 'io' });
     await expect(next).resolves.toBeUndefined();
     expect(dir.files.get('b.md')!.content).toBe('new b');
   });
@@ -196,7 +196,7 @@ describe('写入失败不留下半写文件', () => {
 
     await expect(service.writeText('note.md', '新正文')).rejects.toMatchObject({
       name: 'FileServiceError',
-      code: 'io',
+      kind: 'io',
     });
     expect(dir.files.get('note.md')!.content).toBe('旧正文');
   });
@@ -207,20 +207,20 @@ describe('写入失败不留下半写文件', () => {
     const service = serviceOf(dir);
 
     file.writeError = new Error('磁盘已满');
-    await expect(service.writeText('note.md', '新正文')).rejects.toMatchObject({ code: 'io' });
+    await expect(service.writeText('note.md', '新正文')).rejects.toMatchObject({ kind: 'io' });
     expect(file.content).toBe('旧正文');
 
     file.writeError = Object.assign(new Error('资源被占用'), {
       name: 'NoModificationAllowedError',
     });
     const locked = await service.writeText('note.md', '新正文').catch((e) => e);
-    expect(locked).toMatchObject({ code: 'io' });
+    expect(locked).toMatchObject({ kind: 'io' });
     expect((locked as Error).message).toContain('其他程序');
     expect(file.content).toBe('旧正文');
 
     file.writeError = undefined;
     file.closeError = new Error('提交失败');
-    await expect(service.writeText('note.md', '新正文')).rejects.toMatchObject({ code: 'io' });
+    await expect(service.writeText('note.md', '新正文')).rejects.toMatchObject({ kind: 'io' });
     expect(file.content).toBe('旧正文');
   });
 });
@@ -238,10 +238,10 @@ describe('目录不可用 / 权限失败关闭', () => {
     });
 
     await expect(service.writeText('note.md', 'y')).rejects.toMatchObject({
-      code: 'needs-permission',
+      kind: 'needs-permission',
     });
     await expect(service.readText('note.md')).rejects.toMatchObject({
-      code: 'needs-permission',
+      kind: 'needs-permission',
     });
     expect(dir.fileCalls).toHaveLength(0);
     expect(dir.files.get('note.md')!.content).toBe('x');
@@ -262,10 +262,10 @@ describe('路径校验', () => {
     const service = serviceOf(dir);
 
     await expect(service.writeText('../escape.md', 'x')).rejects.toMatchObject({
-      code: 'invalid-path',
+      kind: 'invalid-path',
     });
     await expect(service.readText(['a', '..', 'b'])).rejects.toMatchObject({
-      code: 'invalid-path',
+      kind: 'invalid-path',
     });
     expect(dir.directoryCalls).toHaveLength(0);
     expect(dir.fileCalls).toHaveLength(0);

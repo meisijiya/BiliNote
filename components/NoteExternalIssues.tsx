@@ -7,6 +7,7 @@
  * - blocks 过期只提示并保留 sidecar，不自动重建；
  * - 所有动作都不自动删除用户文件（回收站条目保留 30 天）。
  */
+import { errorMessage as errorText } from '../lib/errorMessage';
 import { useState } from 'react';
 import { Badge, Button } from './ui';
 import { FileTextIcon, TriangleAlertIcon, XIcon } from './icons';
@@ -63,9 +64,6 @@ function titleOf(issue: ExternalNoteState): string {
   return title && title.trim() ? title : issue.noteKey;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
-}
 
 export default function NoteExternalIssues({
   issues,

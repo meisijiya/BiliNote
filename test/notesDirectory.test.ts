@@ -19,7 +19,7 @@ describe('笔记目录提供者', () => {
     const provider = createNotesDirectoryProvider(async () => null);
 
     await expect(provider.getDirectory()).rejects.toMatchObject({
-      code: 'unconfigured',
+      kind: 'unconfigured',
     });
   });
 
@@ -28,7 +28,7 @@ describe('笔记目录提供者', () => {
     const provider = createNotesDirectoryProvider(async () => rowFor(root));
 
     await expect(provider.getDirectory()).rejects.toMatchObject({
-      code: 'needs-permission',
+      kind: 'needs-permission',
     });
     expect(root.directoryCalls).toHaveLength(0);
   });
@@ -37,7 +37,7 @@ describe('笔记目录提供者', () => {
     const root = fakeDirectoryHandle({ permission: 'denied' });
     const provider = createNotesDirectoryProvider(async () => rowFor(root));
 
-    await expect(provider.getDirectory()).rejects.toMatchObject({ code: 'denied' });
+    await expect(provider.getDirectory()).rejects.toMatchObject({ kind: 'denied' });
     expect(root.directoryCalls).toHaveLength(0);
   });
 
@@ -48,7 +48,7 @@ describe('笔记目录提供者', () => {
     });
     const provider = createNotesDirectoryProvider(async () => rowFor(root));
 
-    await expect(provider.getDirectory()).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(provider.getDirectory()).rejects.toMatchObject({ kind: 'unavailable' });
   });
 
   it('已授权 → 返回 BiliNote/ 目录句柄（不存在则创建）', async () => {

@@ -2,9 +2,10 @@
  * 存量笔记迁移：把 Dexie `notes` 表里的旧行写成笔记文件，并重建 metadata 索引。
  *
  * 规则（spec #1「迁移与回收站」）：
- * - `noteKey` 由 bvid/cid/style 推导，style 缺省 standard；
+ * - `noteKey` 由 bvid/cid 推导（`<bvid>-<cid>`）；风格只写进元数据，不参与身份；
  * - 同一 noteKey 只保留 `updatedAt` 最新的一行，其余整组写入
- *   `.trash/<timestamp>-<noteKey>/`（timestamp 取保留行的 updatedAt，保证重跑稳定）；
+ *   `.trash/<timestamp>-<noteKey>/`（timestamp 复用该 noteKey 已有回收站条目，没有时取
+ *   迁移时间；不能用行 updatedAt，否则旧行的副本会被 30 天清理立即永久删除）；
  * - 目标文件已存在：正文 + blocks 与 Dexie 行一致则跳过（只补索引）；
  *   不一致必须逐条决策：`keep-file` / `overwrite` / `trash-file-then-write`；
  *   默认 `ask`：不写入、不覆盖，把冲突交给调用方；
@@ -218,7 +219,7 @@ async function readOptional(files: FileService, path: string[]): Promise<string 
   try {
     return await files.readText(path);
   } catch (error) {
-    if (error instanceof FileServiceError && error.code === 'not-found') return undefined;
+    if (error instanceof FileServiceError && error.kind === 'not-found') return undefined;
     throw error;
   }
 }
@@ -282,6 +283,28 @@ function duplicateArchivePath(
 }
 
 /**
+ * 落选行归档目录的时间戳：优先复用该 noteKey 已有回收站条目，保证重跑不重复写入；
+ * 没有条目时用本次迁移时间——行 updatedAt 可能早于 30 天保留期，会被清理立即删除。
+ */
+async function archiveTimestamp(
+  deps: MigrateNotesDeps,
+  noteKey: string,
+): Promise<number> {
+  const now = (deps.now ?? Date.now)();
+  try {
+    const entries = await deps.files.listTrash();
+    const sameKey = entries.filter((entry) => entry.noteKey === noteKey);
+    if (sameKey.length > 0) {
+      return Math.max(...sameKey.map((entry) => entry.deletedAt));
+    }
+  } catch (error) {
+    // 列回收站失败不阻断迁移；退回当前时间，最坏情况是重跑多一份副本
+    if (!(error instanceof FileServiceError)) throw error;
+  }
+  return now;
+}
+
+/**
  * 目标路径：优先沿索引里已有的文件位置（外部改标题/索引已建时保持同一文件），
  * 索引缺失或文件不存在时按旧行标题推导标准路径。返回已读到的正文，避免重复读。
  */
@@ -309,13 +332,18 @@ async function resolveTargetPath(
   };
 }
 
+/**
+ * 索引键一律用 canonical noteKey：旧文件的 frontmatter 可能仍带风格后缀，
+ * 直接照抄会在索引里留下与正式条目并存的第二行（UI 表现为两条笔记）。
+ */
 async function putIndex(
   deps: MigrateNotesDeps,
   meta: NoteFrontmatterMeta,
   path: string[],
   hasBlocks: boolean,
 ): Promise<void> {
-  await deps.index.put(buildNoteIndexRow(meta, path, hasBlocks, (deps.now ?? Date.now)()));
+  const canonical = { ...meta, noteKey: canonicalNoteKey(meta.noteKey) };
+  await deps.index.put(buildNoteIndexRow(canonical, path, hasBlocks, (deps.now ?? Date.now)()));
 }
 
 async function createFromRow(
@@ -342,7 +370,7 @@ function failureOf(
   path?: string[],
 ): MigrationItemResult {
   const code: MigrationItemResult['code'] =
-    error instanceof FileServiceError ? error.code : 'io';
+    error instanceof FileServiceError ? error.kind : 'io';
   return {
     rowId: row.id ?? 0,
     noteKey,
@@ -378,7 +406,7 @@ async function removeOptional(files: FileService, path: string[]): Promise<void>
   try {
     await files.remove(path);
   } catch (error) {
-    if (!(error instanceof FileServiceError) || error.code !== 'not-found') throw error;
+    if (!(error instanceof FileServiceError) || error.kind !== 'not-found') throw error;
   }
 }
 
@@ -653,7 +681,7 @@ export async function migrateNotes(
     if (keptOutcome.conflict) conflicts.push(keptOutcome.conflict);
     emit(keptOutcome.result);
 
-    const timestamp = kept.updatedAt || kept.createdAt || (deps.now ?? Date.now)();
+    const timestamp = await archiveTimestamp(deps, noteKey);
     for (const duplicate of duplicates) {
       emit(await migrateDuplicate(deps, duplicate, noteKey, timestamp));
     }

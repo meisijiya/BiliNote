@@ -6,6 +6,7 @@
  *   迁移完成后自行隐藏，并由调用方刷新列表；
  * - 目标文件冲突默认逐条询问，三种策略按 noteKey 分别生效；失败逐条展示原因并可重试。
  */
+import { errorMessage as errorText } from '../lib/errorMessage';
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, ProgressBar } from './ui';
 import { RefreshCwIcon, TriangleAlertIcon } from './icons';
@@ -30,9 +31,6 @@ const POLICY_LABEL: Record<ConflictPolicy, string> = {
   'trash-file-then-write': '文件移入回收站后写入',
 };
 
-function errorText(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
-}
 
 export default function NoteMigrationPanel({
   variant = 'panel',

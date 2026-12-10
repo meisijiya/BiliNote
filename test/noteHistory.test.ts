@@ -170,6 +170,24 @@ describe('覆盖冲突写历史', () => {
     expect(file.content).toContain('# 我的版本');
   });
 
+  it('冲突只改 frontmatter 时也归档外部版本', async () => {
+    const note = await store.create(input());
+    const file = noteFileAt(note.filePath!);
+    file.content = file.content.replace('title: 课程 · P1 入门', 'title: 外部标题');
+
+    clock = 2_000;
+    const saved = await store.save(note.noteKey, { title: '我的标题' }, {
+      expectedRev: 1,
+      expectedContentHash: note.contentHash!,
+      force: true,
+    });
+
+    expect(saved.rev).toBe(2);
+    expect(historyNames()).toEqual(['1000-1.md']);
+    expect(historyText('1000-1.md')).toContain('外部标题');
+    expect(file.content).toContain('我的标题');
+  });
+
   it('只有 blocks 变化时也快照旧版本与旧 sidecar', async () => {
     const blocks = [{ type: 'callout' as const, body: '旧结论' }];
     const note = await store.create(input({ blocks }));
