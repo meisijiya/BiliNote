@@ -362,6 +362,20 @@ describe('重复 noteKey', () => {
 });
 
 describe('目标文件冲突策略', () => {
+  it('keep-file 保留旧风格后缀键文件时，索引仍写 canonical noteKey', async () => {
+    const row = await seedRow({ bvid: 'BVlegacy', title: '旧键课程' });
+    const path = expectedPath(row);
+    const key = noteKeyOf(row);
+    seedNoteFile(path, existingNoteText(row, '# 文件侧', { noteKey: `${key}-standard` }));
+
+    const report = await migrateNotes(deps(), { decisions: { [key]: 'keep-file' } });
+
+    expect(report.results[0]!.status).toBe('kept-file');
+    expect(await db.noteIndex.count()).toBe(1);
+    expect((await db.noteIndex.get(key))?.path).toEqual(path);
+    expect(await db.noteIndex.get(`${key}-standard`)).toBeUndefined();
+  });
+
   it('默认不覆盖：内容不一致时报告冲突、保留文件、不写索引', async () => {
     const row = await seedRow({ title: '冲突课程' });
     const path = expectedPath(row);
