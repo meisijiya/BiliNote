@@ -32,12 +32,15 @@ import {
   XIcon,
 } from '../../components/icons';
 import {
+  addDismissedNotice,
   buildNoteCards,
   clearNoteHistory,
   externalNoteHistory,
   HISTORY_KEEP,
   keepExternalDuplicate,
   listTrashEntries,
+  loadDismissedNotices,
+  removeDismissedNotice,
   noteForPart,
   purgeTrashEntry,
   readNoteHistorySnapshot,
@@ -275,6 +278,8 @@ function NotesRebindPrompt({
   progress,
   message,
   hasBinding,
+  dismissed,
+  onDismiss,
   onRebind,
   onReauthorize,
 }: {
@@ -283,26 +288,33 @@ function NotesRebindPrompt({
   progress: { done: number; total: number } | null;
   message: { kind: 'ok' | 'err'; text: string } | null;
   hasBinding: boolean;
+  /** 目录问题提示是否已被用户关闭（由 NotesView 按 mode 持久化） */
+  dismissed: boolean;
+  onDismiss(): void;
   onRebind(): void;
   onReauthorize(): void;
 }) {
-  const [dismissed, setDismissed] = useState(false);
-  // 新动作产生新结果时重新展示（关闭只关掉「当前这一条」，不关掉后续反馈）
-  useEffect(() => setDismissed(false), [mode, message, busy]);
+  /** 操作结果是一次性反馈：新结果出现时重新展示 */
+  const [messageDismissed, setMessageDismissed] = useState(false);
+  useEffect(() => setMessageDismissed(false), [message]);
   const needsRebind = mode !== 'file';
-  if (dismissed) return null;
-  if (!needsRebind && !message) return null;
+  const showProblem = needsRebind && !dismissed;
+  const showMessage = !!message && !messageDismissed;
+  if (!showProblem && !showMessage) return null;
   return (
     <div className="relative mb-2 rounded-[10px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 pr-7 text-xs">
       <button
         type="button"
-        onClick={() => setDismissed(true)}
+        onClick={() => {
+          onDismiss();
+          setMessageDismissed(true);
+        }}
         title="关闭提示"
         className="absolute right-2 top-2 cursor-pointer text-amber-600/70 transition-colors hover:text-amber-700 dark:text-amber-400/70 dark:hover:text-amber-300"
       >
         <XIcon size={12} />
       </button>
-      {needsRebind && (
+      {showProblem && (
         <>
           <p className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300">
             <TriangleAlertIcon size={14} className="mt-[1px] shrink-0" />
@@ -331,9 +343,9 @@ function NotesRebindPrompt({
           </div>
         </>
       )}
-      {message && (
+      {showMessage && (
         <p
-          className={`${needsRebind ? 'mt-1.5 ' : ''}text-[11px] ${
+          className={`${showProblem ? 'mt-1.5 ' : ''}text-[11px] ${
             message.kind === 'ok'
               ? 'text-emerald-600 dark:text-emerald-400'
               : 'text-red-600 dark:text-red-400'
@@ -392,6 +404,8 @@ export default function NotesView(props: NotesViewProps) {
   } | null>(null);
   /** 用户已关闭的外部变化提示（跨会话持久化；null = 尚未读完存储） */
   const [dismissedIssues, setDismissedIssues] = useState<ReadonlySet<string> | null>(null);
+  /** 目录问题提示的已关闭集合（按 mode 持久化，详情/列表共用） */
+  const [rebindDismissed, setRebindDismissed] = useState<ReadonlySet<string> | null>(null);
   /** 当前分P胶囊：切换后滚到可见区域（分P多时靠横向滑动） */
   const activeChipRef = useRef<HTMLButtonElement | null>(null);
 
@@ -408,6 +422,50 @@ export default function NotesView(props: NotesViewProps) {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadDismissedNotices()
+      .then((keys) => {
+        if (!cancelled) setRebindDismissed(keys);
+      })
+      .catch(() => {
+        if (!cancelled) setRebindDismissed(new Set());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const isRebindDismissed = (mode: NoteAccess['mode']): boolean =>
+    rebindDismissed === null || rebindDismissed.has(`rebind:${mode}`);
+
+  const dismissRebind = (mode: NoteAccess['mode']): void => {
+    const key = `rebind:${mode}`;
+    setRebindDismissed((prev) => new Set(prev ?? []).add(key));
+    void addDismissedNotice(key).catch(() => {});
+  };
+
+  // 目录恢复可用 = 问题已解决：清掉关闭记录，下次再失效时仍会提示
+  useEffect(() => {
+    if (noteAccess?.mode !== 'file') return;
+    const keys = ['rebind:dexie-preview', 'rebind:index-only'];
+    let cancelled = false;
+    void Promise.all(keys.map((key) => removeDismissedNotice(key)))
+      .then(() => {
+        if (cancelled) return;
+        setRebindDismissed((prev) => {
+          if (!prev) return prev;
+          const next = new Set(prev);
+          for (const key of keys) next.delete(key);
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [noteAccess?.mode]);
   const [trashEntries, setTrashEntries] = useState<TrashEntry[] | null>(null);
   const [trashError, setTrashError] = useState('');
   const [trashBusy, setTrashBusy] = useState<string | null>(null);
@@ -819,6 +877,8 @@ export default function NotesView(props: NotesViewProps) {
                 progress={rebindProgress}
                 message={rebindMessage}
                 hasBinding={hasBinding}
+                dismissed={isRebindDismissed(noteAccess.mode)}
+                onDismiss={() => dismissRebind(noteAccess.mode)}
                 onRebind={props.onRebind}
                 onReauthorize={onReauthorize}
               />
@@ -1200,6 +1260,8 @@ export default function NotesView(props: NotesViewProps) {
               progress={rebindProgress}
               message={rebindMessage}
               hasBinding={hasBinding}
+              dismissed={isRebindDismissed(noteAccess.mode)}
+              onDismiss={() => dismissRebind(noteAccess.mode)}
               onRebind={props.onRebind}
               onReauthorize={onReauthorize}
             />

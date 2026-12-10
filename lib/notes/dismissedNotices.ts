@@ -38,6 +38,18 @@ export function addDismissedNotice(key: string): Promise<Set<string>> {
   return queue;
 }
 
+/** 问题已解决时清掉关闭记录，让同一问题再次出现时还能提示 */
+export function removeDismissedNotice(key: string): Promise<Set<string>> {
+  queue = (queue ?? loadDismissedNotices()).then(async (current) => {
+    if (!current.has(key)) return current;
+    const next = new Set(current);
+    next.delete(key);
+    return persist(next);
+  });
+  queue = queue.catch(async () => persist(await loadDismissedNotices()));
+  return queue;
+}
+
 export async function clearDismissedNotices(): Promise<void> {
   queue = null;
   await browser.storage.local.remove(STORAGE_KEY);

@@ -261,8 +261,9 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+  // 带 key 的提示在关闭集合读回前先不显示，避免已关闭的横幅闪一下
   const noteNotice =
-    noteNoticeState.key && dismissedNotices?.has(noteNoticeState.key)
+    noteNoticeState.key && (dismissedNotices === null || dismissedNotices.has(noteNoticeState.key))
       ? ''
       : noteNoticeState.text;
   const dismissNoteNotice = useCallback(() => {

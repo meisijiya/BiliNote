@@ -7,6 +7,7 @@ import {
   addDismissedNotice,
   clearDismissedNotices,
   loadDismissedNotices,
+  removeDismissedNotice,
 } from '../lib/notes/dismissedNotices';
 
 beforeEach(async () => {
@@ -43,5 +44,16 @@ describe('dismissedNotices 持久化', () => {
     await addDismissedNotice('a');
     await clearDismissedNotices();
     expect((await loadDismissedNotices()).size).toBe(0);
+  });
+
+  it('问题解决后可单独移除记录，再次出现仍能提示', async () => {
+    await addDismissedNotice('rebind:dexie-preview');
+    await addDismissedNotice('scan-error:x');
+
+    await removeDismissedNotice('rebind:dexie-preview');
+
+    const keys = await loadDismissedNotices();
+    expect(keys.has('rebind:dexie-preview')).toBe(false);
+    expect(keys.has('scan-error:x')).toBe(true);
   });
 });
