@@ -1,8 +1,9 @@
 /**
  * 笔记 Tab：卡片列表 / 全页详情编辑器 / 回收站。
  *
- * 只负责呈现与笔记页内的纯 UI 状态（搜索、回收站面板、封面加载失败）；
- * 笔记读写、草稿落盘、目录重绑与同步由 App 接线并通过 props 注入。
+ * 负责呈现与笔记页内的交互状态（搜索、回收站/历史面板、封面加载失败）；
+ * 笔记读写、草稿落盘、目录重绑与同步由 App 接线并通过 props 注入；
+ * 回收站/外部变化等文件动作经 activeStore 的封装函数执行。
  */
 import { errorMessage as errorText } from '../../lib/errorMessage';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
@@ -33,6 +34,7 @@ import {
 import {
   buildNoteCards,
   externalNoteHistory,
+  HISTORY_KEEP,
   keepExternalDuplicate,
   listTrashEntries,
   noteForPart,
@@ -376,7 +378,7 @@ export default function NotesView(props: NotesViewProps) {
   const [trashOpen, setTrashOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyBusy, setHistoryBusy] = useState<string | null>(null);
-  /** 当前笔记的历史版本列表（最近 10 个）与正在预览的一版 */
+  /** 当前笔记的历史版本列表（最近 HISTORY_KEEP 个）与正在预览的一版 */
   const [noteVersionsOpen, setNoteVersionsOpen] = useState(false);
   const [noteVersions, setNoteVersions] = useState<NoteHistoryVersion[] | null>(null);
   const [noteVersionsBusy, setNoteVersionsBusy] = useState(false);
@@ -437,8 +439,8 @@ export default function NotesView(props: NotesViewProps) {
     setNoteVersionsBusy(true);
     setNoteVersionsError('');
     try {
-      // .history/ 每份笔记最多保留 10 版；这里再截断一次防御旧数据
-      setNoteVersions((await externalNoteHistory(activeNoteKey)).slice(0, 10));
+      // .history/ 每份笔记最多保留 HISTORY_KEEP 版；这里再截断一次防御旧数据
+      setNoteVersions((await externalNoteHistory(activeNoteKey)).slice(0, HISTORY_KEEP));
     } catch (error) {
       setNoteVersionsError(errorText(error));
     } finally {
@@ -481,7 +483,7 @@ export default function NotesView(props: NotesViewProps) {
       setNoteVersionView(null);
       if (activeNoteKey) {
         try {
-          setNoteVersions((await externalNoteHistory(activeNoteKey)).slice(0, 10));
+          setNoteVersions((await externalNoteHistory(activeNoteKey)).slice(0, HISTORY_KEEP));
         } catch (error) {
           setNoteVersionsError(errorText(error));
         }
@@ -851,7 +853,7 @@ export default function NotesView(props: NotesViewProps) {
                 size="sm"
                 disabled={noteVersionsBusy}
                 onClick={() => void toggleNoteVersions()}
-                title="只读查看 .history/ 里最近 10 个版本"
+                title={`只读查看 .history/ 里最近 ${HISTORY_KEEP} 个版本`}
               >
                 <ClockIcon size={12} />
                 {noteVersionsOpen ? '收起历史' : '历史版本'}
@@ -934,7 +936,7 @@ export default function NotesView(props: NotesViewProps) {
             <div className="mt-2 rounded-[10px] border border-line dark:border-line-dark p-2.5">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-2 dark:text-ink-2-dark">
                 <ClockIcon size={12} className="shrink-0" />
-                <span className="min-w-0 flex-1">历史版本（最近 10 个）</span>
+                <span className="min-w-0 flex-1">历史版本（最近 {HISTORY_KEEP} 个）</span>
                 {noteVersionsBusy && (
                   <span className="shrink-0 text-ink-3 dark:text-ink-3-dark">读取中…</span>
                 )}

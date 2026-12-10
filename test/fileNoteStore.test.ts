@@ -587,3 +587,34 @@ describe('外部编辑与索引降级', () => {
     });
   });
 });
+
+describe('文件缺失后保存', () => {
+  it('用索引里的身份重建文件，不写空 bvid/cid', async () => {
+    const note = await store.create(
+      input({ title: '课程 · P2', partTitle: 'P2 进程', cid: 200 }),
+    );
+    const files = createFileService({ getDirectory: async () => dir });
+    await files.remove(note.filePath!);
+
+    const saved = await store.save(note.noteKey, { contentMd: '# 重新写入' }, { force: true });
+
+    expect(saved).toMatchObject({
+      noteKey: note.noteKey,
+      bvid: 'BV1a',
+      cid: 200,
+      title: '课程 · P2',
+      contentMd: '# 重新写入',
+    });
+    expect(await db.noteIndex.get(note.noteKey)).toMatchObject({
+      bvid: 'BV1a',
+      cid: 200,
+      title: '课程 · P2',
+    });
+    const savedFile = noteFileAt(note.filePath!);
+    expect(readNoteMeta(parseNoteFile(savedFile.content)!)).toMatchObject({
+      bvid: 'BV1a',
+      cid: 200,
+      title: '课程 · P2',
+    });
+  });
+});

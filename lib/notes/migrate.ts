@@ -10,8 +10,8 @@
  *   不一致必须逐条决策：`keep-file` / `overwrite` / `trash-file-then-write`；
  *   默认 `ask`：不写入、不覆盖，把冲突交给调用方；
  * - 幂等：重复执行不会重写一致文件、不会重复写回收站；索引按文件重新对齐；
- * - 逐条隔离：单条失败只记入 `failures`，不阻断其余笔记；失败行保留在 Dexie
- *   里作为只读「未迁移」源，可直接重试；
+ * - 失败行与未决冲突行保留在 Dexie 里作为只读「未迁移」源，可直接重试；
+ *   成功迁移的源行在引用迁移后删除，重跑不会复活已删除/已搬移的笔记；
  * - 写入全部经 FileService（真实环境最终由 offscreen 单写队列提交），
  *   权限/路径/写入错误原样暴露，绝不回退到 Dexie 兼容写入。
  *
@@ -657,6 +657,8 @@ export async function migrateNotes(
   const results: MigrationItemResult[] = [];
   const conflicts: MigrationConflict[] = [];
   const failures: MigrationItemResult[] = [];
+  /** 已成功迁移、可从 Dexie 删除的源行；失败与未决冲突行保留作只读迁移源 */
+  const migratedRowIds: number[] = [];
 
   const emit = (result: MigrationItemResult): void => {
     results.push(result);
@@ -680,11 +682,24 @@ export async function migrateNotes(
     const keptOutcome = await migrateKeptRow(deps, kept, noteKey, options);
     if (keptOutcome.conflict) conflicts.push(keptOutcome.conflict);
     emit(keptOutcome.result);
+    const settled = [keptOutcome.result];
 
     if (duplicates.length > 0) {
       const timestamp = await archiveTimestamp(deps, noteKey);
       for (const duplicate of duplicates) {
-        emit(await migrateDuplicate(deps, duplicate, noteKey, timestamp));
+        const result = await migrateDuplicate(deps, duplicate, noteKey, timestamp);
+        emit(result);
+        settled.push(result);
+      }
+    }
+
+    for (const outcome of settled) {
+      if (
+        outcome.rowId > 0 &&
+        outcome.status !== 'failed' &&
+        outcome.status !== 'conflict'
+      ) {
+        migratedRowIds.push(outcome.rowId);
       }
     }
   }
@@ -694,6 +709,10 @@ export async function migrateNotes(
 
   // 笔记文件先落地，再把版本 / 聊天目标 / 同步映射迁到 noteKey
   const references = await migrateNoteReferences(deps, noteKeys);
+  // 引用迁完后删除成功行：重跑只处理失败/未决行，避免「复活」已删除笔记
+  if (migratedRowIds.length > 0) {
+    await deps.notes.bulkDelete(migratedRowIds);
+  }
 
   return {
     total,

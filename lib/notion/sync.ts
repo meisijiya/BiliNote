@@ -27,6 +27,7 @@
 import { errorMessage as errorText } from '../errorMessage';
 import type { NoteRow, NotionMappingRow } from '../storage/db';
 import { NotionError, type NotionClient } from './client';
+import { isMappingInScope } from './scope';
 import { markdownToNotionBlocks } from './markdown';
 import { syncMarkdown } from '../summarize/markdown';
 
@@ -76,9 +77,7 @@ export async function syncNoteToNotion(
   // C4：只有与当前同步根页面同 scope 的映射才可复用页面 id；
   // 换了根页面（或升级前的旧映射无 rootPageId）→ 重建页面树、写新映射，旧树内容不动
   const inScope = (m: NotionMappingRow | undefined): m is NotionMappingRow =>
-    !!m &&
-    m.rootPageId === rootPageId &&
-    (!botId || !m.botId || m.botId === botId);
+    !!m && isMappingInScope(m, { rootPageId, ...(botId ? { botId } : {}) });
   const scoped = inScope(existing) ? existing : undefined;
   const base: NotionMappingRow = scoped ?? {
     noteKey,

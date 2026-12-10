@@ -393,6 +393,8 @@ describe('目标文件冲突策略', () => {
     expect(report.conflicts[0]!.fileContent).toContain('# 文件版本');
     expect(file.content).toBe(before);
     expect(await db.noteIndex.count()).toBe(0);
+    // 未决冲突行保留在 Dexie，供用户选择策略后重试
+    expect(await db.notes.count()).toBe(1);
   });
 
   it('三种策略逐条生效：keep-file / overwrite / trash-file-then-write', async () => {
@@ -489,7 +491,7 @@ describe('幂等与失败重试', () => {
     spy.mockRestore();
   });
 
-  it('重复执行不重写一致文件、不重复写回收站，并重建被清空的索引', async () => {
+  it('成功后删除迁移源行；重跑不重写文件、不重复写回收站', async () => {
     const kept = await seedRow({ bvid: 'BVidem', cid: 1, title: '幂等课程', contentMd: '# 保留' });
     await seedRow({
       bvid: 'BVidem',
@@ -501,25 +503,20 @@ describe('幂等与失败重试', () => {
 
     const first = await migrateNotes(deps());
     expect(first.counts).toMatchObject({ written: 1, trashed: 1 });
+    // 成功迁移的行从 Dexie 删除，避免重跑把已删除/已搬移的笔记写回来
+    expect(await db.notes.count()).toBe(0);
     const writesAfterFirst = totalWrites();
     const trashAfterFirst = trashEntries().length;
 
     await db.noteIndex.clear();
     const second = await migrateNotes(deps());
 
-    expect(second.results.map((item) => item.status)).toEqual([
-      'skipped-identical',
-      'skipped-duplicate',
-    ]);
-    expect(second.counts).toMatchObject({
-      written: 0,
-      trashed: 0,
-      skipped: 1,
-      skippedDuplicates: 1,
-    });
+    expect(second.total).toBe(0);
+    expect(second.results).toEqual([]);
     expect(totalWrites()).toBe(writesAfterFirst);
     expect(trashEntries()).toHaveLength(trashAfterFirst);
-    expect(await db.noteIndex.count()).toBe(1);
+    // 索引由文件扫描重建，迁移不再有源行可处理
+    expect(await db.noteIndex.count()).toBe(0);
   });
 
   it('单条写入失败不阻断其余笔记，重试后补齐', async () => {
@@ -553,15 +550,15 @@ describe('幂等与失败重试', () => {
     expect(firstRun.failures[0]!.message).toContain('磁盘已满');
     expect(fileAt(expectedPath(first))!.content).toContain(first.contentMd);
     expect(await db.noteIndex.get(noteKeyOf(failing))).toBeUndefined();
+    // 成功行已删除，只剩失败行等待重试
+    expect(await db.notes.count()).toBe(1);
 
     const retry = await migrateNotes(deps());
 
-    expect(retry.results.map((item) => item.status)).toEqual([
-      'skipped-identical',
-      'migrated',
-    ]);
+    expect(retry.results.map((item) => item.status)).toEqual(['migrated']);
     expect(retry.counts.failed).toBe(0);
     expect(fileAt(failingPath)!.content).toContain(failing.contentMd);
     expect(await db.noteIndex.count()).toBe(2);
+    expect(await db.notes.count()).toBe(0);
   });
 });

@@ -1,6 +1,7 @@
 /** Side Panel 主界面：课程 / 对话 / 笔记 / 我的 四 Tab + 顶部 CourseContextBar（讨论稿 §6） */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
+import { errorMessage as errorUserMessage } from '../../lib/errorMessage';
 import TimestampLink from '../../components/TimestampLink';
 import Tabs, { type TabItem } from '../../components/Tabs';
 import ChatView from './ChatView';
@@ -136,14 +137,6 @@ function errorKind(error: unknown): string | undefined {
   if (!error || typeof error !== 'object' || !('kind' in error)) return undefined;
   const kind = (error as { kind?: unknown }).kind;
   return typeof kind === 'string' ? kind : undefined;
-}
-
-function errorUserMessage(error: unknown): string {
-  if (error && typeof error === 'object' && 'userMessage' in error) {
-    const message = (error as { userMessage?: unknown }).userMessage;
-    if (typeof message === 'string' && message) return message;
-  }
-  return error instanceof Error && error.message ? error.message : String(error);
 }
 
 /** 笔记文件读不到（权限/目录不可用）时的统一提示：详情仍可按索引元数据打开 */
@@ -1079,15 +1072,20 @@ export default function App() {
         setNoteNotice('有未保存的编辑或未处理的冲突，已取消切换版本');
         return false;
       }
+      // 文件可能已被外部删除：以当前文件为准取 CAS 基线；不存在时不带 expectedRev，
+      // 按新建写入（fileNoteStore.save 会保留索引里的完整身份）。
+      const latest = await noteStore.get(key);
       const saved = await noteStore.save(
         key,
         { contentMd, blocks: blocks ?? [] },
-        {
-          expectedRev: noteRevRef.current,
-          ...(noteHashRef.current !== undefined
-            ? { expectedContentHash: noteHashRef.current }
-            : {}),
-        },
+        latest
+          ? {
+              expectedRev: latest.rev,
+              ...(latest.contentHash !== undefined
+                ? { expectedContentHash: latest.contentHash }
+                : {}),
+            }
+          : {},
       );
       noteRevRef.current = saved.rev;
       noteHashRef.current = saved.contentHash;

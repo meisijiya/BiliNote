@@ -23,6 +23,7 @@ import {
   type NotionMappingRow,
   type NotionSyncStatus,
 } from '../storage';
+import { isMappingInScope } from '../notion/scope';
 import { getBackgroundNoteStore } from '../notes/backgroundStore';
 import { computeContentHash } from '../notes/contentHash';
 import type { NoteRecord, NoteStore } from '../notes/types';
@@ -87,19 +88,6 @@ function connectorRow(
 }
 
 /**
- * 映射是否属于当前 Notion scope（C4）：根页面必须一致；botId 仅在两侧都已知时校验。
- * 换根页面后旧映射不能作为「已同步」被跳过，必须在当前根下重建页面树。
- */
-function sameNotionScope(
-  row: NotionMappingRow,
-  scope: { rootPageId: string; botId?: string },
-): boolean {
-  if (row.rootPageId !== scope.rootPageId) return false;
-  if (scope.botId && row.botId && row.botId !== scope.botId) return false;
-  return true;
-}
-
-/**
  * 按磁盘上的正文重算摘要：外部编辑器只改正文时不会更新 frontmatter 的
  * contentHash，直接比较它会误判「未变」而跳过推送。
  */
@@ -151,7 +139,7 @@ export async function syncNoteToTarget(
     const inScope =
       !!config?.rootPageId &&
       !!existing &&
-      sameNotionScope(existing, {
+      isMappingInScope(existing, {
         rootPageId: config.rootPageId,
         ...(config.botId ? { botId: config.botId } : {}),
       });
