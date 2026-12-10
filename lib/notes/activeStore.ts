@@ -41,6 +41,7 @@ import {
 } from './scan';
 import type { NoteStore } from './types';
 import { collapseLegacyNoteKeys } from './legacyKeys';
+import { HISTORY_DIR } from './history';
 import {
   findHistoryConflicts,
   normalizeHistoryDirectories,
@@ -205,6 +206,16 @@ export function removeExternalMissingIndex(noteKey: string): Promise<boolean> {
 /** 文件缺失：列出 `.history/<noteKey>/` 里的历史版本（只读展示） */
 export function externalNoteHistory(noteKey: string): Promise<NoteHistoryVersion[]> {
   return listNoteHistoryVersions(panelFileService(), noteKey);
+}
+
+/** 读取一份历史版本原文（只读；仅允许 `.history/` 下的文件） */
+export function readNoteHistoryVersion(path: readonly string[]): Promise<string> {
+  if (path[0] !== HISTORY_DIR || path.length < 3) {
+    return Promise.reject(
+      new FileServiceError('invalid-path', '历史版本路径非法'),
+    );
+  }
+  return panelFileService().readText([...path]);
 }
 
 // ---- 历史版本冲突（同名版本两处内容不同）：检测与用户处理 ----

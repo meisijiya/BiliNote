@@ -20,6 +20,7 @@ import {
 } from '../../components/ui';
 import {
   ClapperboardIcon,
+  ClockIcon,
   CloudUploadIcon,
   NotebookPenIcon,
   RefreshCwIcon,
@@ -35,12 +36,15 @@ import {
   keepExternalDuplicate,
   listTrashEntries,
   noteForPart,
+  parseNoteFile,
   purgeTrashEntry,
+  readNoteHistoryVersion,
   removeExternalMissingIndex,
   restoreTrashEntry,
   searchNoteCards,
   type ExternalNoteState,
   type NoteAccess,
+  type NoteHistoryVersion,
   type NoteRecord,
   type TrashEntry,
 } from '../../lib/notes';
@@ -370,6 +374,14 @@ export default function NotesView(props: NotesViewProps) {
   const [trashOpen, setTrashOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyBusy, setHistoryBusy] = useState<string | null>(null);
+  /** 当前笔记的历史版本列表（只读）与正在预览的一版 */
+  const [noteVersionsOpen, setNoteVersionsOpen] = useState(false);
+  const [noteVersions, setNoteVersions] = useState<NoteHistoryVersion[] | null>(null);
+  const [noteVersionsBusy, setNoteVersionsBusy] = useState(false);
+  const [noteVersionsError, setNoteVersionsError] = useState('');
+  const [noteVersionView, setNoteVersionView] = useState<{ name: string; body: string } | null>(
+    null,
+  );
   /** 用户已关闭的外部变化提示（跨会话持久化；null = 尚未读完存储） */
   const [dismissedIssues, setDismissedIssues] = useState<ReadonlySet<string> | null>(null);
   /** 当前分P胶囊：切换后滚到可见区域（分P多时靠横向滑动） */
@@ -400,6 +412,49 @@ export default function NotesView(props: NotesViewProps) {
   const activeExternalIssue = activeNote
     ? externalIssues.find((issue) => issue.noteKey === activeNote.noteKey)
     : undefined;
+
+  // 切换笔记时收起历史版本面板与预览
+  useEffect(() => {
+    setNoteVersionsOpen(false);
+    setNoteVersions(null);
+    setNoteVersionView(null);
+    setNoteVersionsError('');
+  }, [activeNoteKey]);
+
+  const toggleNoteVersions = async () => {
+    if (noteVersionsOpen) {
+      setNoteVersionsOpen(false);
+      setNoteVersionView(null);
+      return;
+    }
+    setNoteVersionsOpen(true);
+    if (noteVersions !== null || !activeNoteKey) return;
+    setNoteVersionsBusy(true);
+    setNoteVersionsError('');
+    try {
+      // .history/ 每份笔记最多保留 10 版；这里再截断一次防御旧数据
+      setNoteVersions((await externalNoteHistory(activeNoteKey)).slice(0, 10));
+    } catch (error) {
+      setNoteVersionsError(errorText(error));
+    } finally {
+      setNoteVersionsBusy(false);
+    }
+  };
+
+  const openNoteVersion = async (version: NoteHistoryVersion) => {
+    setNoteVersionsBusy(true);
+    setNoteVersionsError('');
+    try {
+      const text = await readNoteHistoryVersion(version.path);
+      const doc = parseNoteFile(text);
+      setNoteVersionView({ name: version.name, body: doc?.body ?? text });
+    } catch (error) {
+      setNoteVersionsError(errorText(error));
+    } finally {
+      setNoteVersionsBusy(false);
+    }
+  };
+
   const noteCards = useMemo(() => buildNoteCards(noteSource ?? []), [noteSource]);
   const visibleCards = useMemo(() => searchNoteCards(noteCards, noteQuery), [noteCards, noteQuery]);
   const activeCard = activeNote
@@ -754,6 +809,18 @@ export default function NotesView(props: NotesViewProps) {
                 强制覆盖
               </Button>
             )}
+            {canReadNotes && (
+              <Button
+                variant="link"
+                size="sm"
+                disabled={noteVersionsBusy}
+                onClick={() => void toggleNoteVersions()}
+                title="只读查看 .history/ 里最近 10 个版本"
+              >
+                <ClockIcon size={12} />
+                {noteVersionsOpen ? '收起历史' : '历史版本'}
+              </Button>
+            )}
             {canWriteNotes && (
               <Button
                 variant="link"
@@ -825,6 +892,69 @@ export default function NotesView(props: NotesViewProps) {
               {activeNote.modelId ? `模型 ${activeNote.modelId}` : '模型未知'}
               {` · 思考 ${reasoningEffortLabel(activeNote.reasoningEffort)}`}
             </p>
+          )}
+
+          {noteVersionsOpen && (
+            <div className="mt-2 rounded-[10px] border border-line dark:border-line-dark p-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-2 dark:text-ink-2-dark">
+                <ClockIcon size={12} className="shrink-0" />
+                <span className="min-w-0 flex-1">历史版本（只读，最近 10 个）</span>
+                {noteVersionsBusy && (
+                  <span className="shrink-0 text-ink-3 dark:text-ink-3-dark">读取中…</span>
+                )}
+              </div>
+              {noteVersionsError && (
+                <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                  {noteVersionsError}
+                </p>
+              )}
+              {!noteVersionsBusy && noteVersions && noteVersions.length === 0 && (
+                <p className="mt-1 text-[11px] text-ink-3 dark:text-ink-3-dark">
+                  还没有历史版本；覆盖或被重新生成后，旧版本会出现在这里。
+                </p>
+              )}
+              {noteVersions && noteVersions.length > 0 && (
+                <ul className="mt-1.5 space-y-0.5">
+                  {noteVersions.map((version) => {
+                    const selected = noteVersionView?.name === version.name;
+                    return (
+                      <li key={version.name}>
+                        <button
+                          type="button"
+                          disabled={noteVersionsBusy}
+                          onClick={() => void openNoteVersion(version)}
+                          className={`w-full rounded-[6px] px-1.5 py-1 text-left text-[11px] transition-colors ${
+                            selected
+                              ? 'bg-brand-soft text-brand-500 dark:bg-brand-soft-dark dark:text-brand-300'
+                              : 'text-ink-2 hover:bg-surface-2 dark:text-ink-2-dark dark:hover:bg-surface-2-dark'
+                          }`}
+                        >
+                          {new Date(version.timestamp).toLocaleString('zh-CN')}
+                          {` · rev ${version.rev}`}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {noteVersionView && (
+                <div className="mt-2 max-h-80 overflow-y-auto rounded-[8px] bg-surface-2/50 p-2 dark:bg-surface-2-dark/50">
+                  <div className="mb-1 flex items-center gap-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
+                    <span className="min-w-0 flex-1 truncate font-mono" title={noteVersionView.name}>
+                      {noteVersionView.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setNoteVersionView(null)}
+                      className="shrink-0 cursor-pointer underline-offset-2 hover:underline"
+                    >
+                      关闭预览
+                    </button>
+                  </div>
+                  <MarkdownPreview markdown={noteVersionView.body} onSeek={props.onSeek} />
+                </div>
+              )}
+            </div>
           )}
 
           {!canReadNotes ? (
