@@ -354,7 +354,7 @@ async function executeRequest(
 export function fileServiceErrorPayload(error: unknown): FileServiceErrorPayload {
   if (error instanceof FileConflictError) {
     return {
-      code: error.code,
+      code: error.kind,
       message: error.message,
       ...(error.latest !== undefined ? { latest: error.latest } : {}),
       ...(error.latestRev !== undefined ? { rev: error.latestRev } : {}),
@@ -364,7 +364,7 @@ export function fileServiceErrorPayload(error: unknown): FileServiceErrorPayload
     };
   }
   if (error instanceof FileServiceError) {
-    return { code: error.code, message: error.message };
+    return { code: error.kind, message: error.message };
   }
   return {
     code: 'io',

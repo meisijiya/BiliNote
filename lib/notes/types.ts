@@ -2,7 +2,8 @@
  * NoteStore 领域端口：笔记页、后台与聊天所有笔记读写的唯一业务接缝（spec #1「测试接缝」）。
  *
  * 数据形状以「笔记身份 noteKey + 元数据 + 正文 + 可视化块」为准：
- * - noteKey 由 bvid、cid、style 拼接，是笔记唯一身份与文件 frontmatter/索引主键；
+ * - noteKey 由 bvid、cid 拼接，是笔记唯一身份与文件 frontmatter/索引主键；
+ *   风格不是身份的一部分，只作为生成参数与展示元数据；
  * - 调用方不感知文件、索引或旧迁移源，只依赖本端口。
  *
  * 唯一真实实现是文件化 NoteStore；Dexie 只保留 metadata-only 索引。
@@ -20,7 +21,7 @@ export type NoteSource = 'ai' | 'manual' | 'mixed';
 /** 笔记唯一身份（bvid-cid-style） */
 export type NoteKey = string;
 
-/** 读取/保存/删除一律按笔记身份 noteKey 定位（数字行号已随 T16 收缩移除） */
+/** 读取/保存/删除一律按笔记身份 noteKey 定位 */
 export type NoteRef = NoteKey;
 
 export interface NoteIdentity {

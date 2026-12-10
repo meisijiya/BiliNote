@@ -7,7 +7,7 @@ describe('ensureOffscreenDocument', () => {
   it('没有 offscreen API 时抛 offscreen-unavailable（不访问 globalThis.chrome）', async () => {
     const error = await ensureOffscreenDocument(null).catch((e) => e);
     expect(error).toBeInstanceOf(FileServiceError);
-    expect((error as FileServiceError).code).toBe('offscreen-unavailable');
+    expect((error as FileServiceError).kind).toBe('offscreen-unavailable');
     expect((error as FileServiceError).userMessage).toContain('offscreen');
   });
 
@@ -36,7 +36,7 @@ describe('sendFileRequest 错误码透传', () => {
     const error = await sendFileRequest(request, { ensure, send }).catch((e) => e);
 
     expect(error).toBeInstanceOf(FileServiceError);
-    expect((error as FileServiceError).code).toBe('not-found');
+    expect((error as FileServiceError).kind).toBe('not-found');
     expect((error as FileServiceError).message).toContain('.history');
     expect(send).toHaveBeenCalledTimes(1);
   });

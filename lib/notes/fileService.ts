@@ -15,6 +15,7 @@
  *
  * 该模块不依赖真实 offscreen / FSA：fake 目录句柄即可测试。
  */
+import { errorMessage as errorText } from '../errorMessage';
 import type { VisualBlock } from '../summarize/types';
 import {
   blocksSidecarPath,
@@ -64,16 +65,16 @@ export function parseTrashEntryName(
   return { deletedAt, noteKey: match[2]! };
 }
 
-/** 带用户可读信息的文件服务错误；code 供调用方分支处理 */
+/** 带用户可读信息的文件服务错误；kind 供调用方分支处理（与 AGENTS 的领域错误形状一致） */
 export class FileServiceError extends Error {
-  readonly code: FileServiceErrorCode;
+  readonly kind: FileServiceErrorCode;
   /** 可直接展示给用户的文案（与 message 同步；UI 不解析内部细节） */
   readonly userMessage: string;
 
-  constructor(code: FileServiceErrorCode, message: string) {
+  constructor(kind: FileServiceErrorCode, message: string) {
     super(message);
     this.name = 'FileServiceError';
-    this.code = code;
+    this.kind = kind;
     this.userMessage = message;
   }
 }
@@ -136,9 +137,6 @@ function pathLabel(segments: readonly string[]): string {
   return segments.join('/') || '/';
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
-}
 
 /** 把 FSA 异常翻译成带可读信息的 FileServiceError */
 /** Windows 上文件被其他程序（编辑器/预览器）占用时的常见错误名 */
@@ -817,13 +815,17 @@ export function createFileService(
             : createNoteFile(meta, body);
 
           // 正文或 blocks 变化时，被替换的旧版本先整体进 `.history/`，再提交新内容。
+          // 冲突被 force 覆盖时，即使只改了 frontmatter（标题/自定义字段之外的元数据），
+          // 外部版本也整体归档，避免冲突路径静默丢内容。
           // 历史写失败 → 抛错且不提交（正文仍是旧版本），不会静默丢版本。
           if (currentDoc && currentMeta && currentText !== undefined) {
             const bodyChanged =
               input.content !== undefined && input.content !== currentDoc.body;
             const blocksDiffer =
               input.blocks !== undefined && blocksChanged(currentBlocks, input.blocks);
-            if (bodyChanged || blocksDiffer) {
+            const overwroteExternal =
+              (revMismatch || hashMismatch || tampered) && input.force === true;
+            if (bodyChanged || blocksDiffer || overwroteExternal) {
               await archiveReplacedVersion(root, currentMeta, currentText, currentBlocksText);
             }
           }

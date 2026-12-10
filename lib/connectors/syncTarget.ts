@@ -12,6 +12,7 @@
  * 同步的 contentHash —— 手动同步时 hash 相同且非 force 直接按「已同步」返回，
  * 不调用连接器。Notion 的远端冲突检测只在实际推送时进行，不与文件冲突混用。
  */
+import { errorMessage as errorText } from '../errorMessage';
 import {
   db,
   getConnectorSync,
@@ -49,17 +50,6 @@ export interface SyncTargetDeps {
   noteStore?: NoteStore;
 }
 
-function errorText(e: unknown): string {
-  if (
-    e &&
-    typeof e === 'object' &&
-    'userMessage' in e &&
-    typeof e.userMessage === 'string'
-  ) {
-    return e.userMessage;
-  }
-  return e instanceof Error ? e.message : String(e);
-}
 
 function notionRow(
   m: NotionMappingRow,

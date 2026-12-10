@@ -3,7 +3,7 @@
  * 每个问答块包裹在稳定边界标记中，保证幂等追加、定点撤销，绝不做全文替换。
  * 纯函数：输入旧笔记全文 + 问答条目，输出新笔记全文。
  */
-import { metaHeaderLines, type NoteMeta } from '../summarize/markdown';
+import { metaHeaderLines, type NoteHeaderMeta } from '../summarize/markdown';
 import { formatTimestamp } from '../types';
 
 export const QA_SECTION_HEADING = '## 学习问答';
@@ -117,6 +117,6 @@ export function mergeCourseIntoNote(existingMd: string, courseMd: string): strin
 }
 
 /** 无笔记时自动创建学习笔记的初始内容：元信息头 + 学习问答小节（讨论稿 §10 命名/模板决策） */
-export function buildChatNoteInit(meta: NoteMeta): string {
+export function buildChatNoteInit(meta: NoteHeaderMeta): string {
   return [...metaHeaderLines(meta), '', QA_SECTION_HEADING, ''].join('\n');
 }

@@ -86,5 +86,5 @@ const DEFERRABLE_CODES = new Set([
 
 /** 权限/目录/文件服务不可用导致的写入失败可以进队列等恢复；其他错误直接报失败 */
 export function isDeferrableNoteWriteError(error: unknown): boolean {
-  return error instanceof FileServiceError && DEFERRABLE_CODES.has(error.code);
+  return error instanceof FileServiceError && DEFERRABLE_CODES.has(error.kind);
 }

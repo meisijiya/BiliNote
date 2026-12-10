@@ -4,6 +4,7 @@
  * 只负责呈现与笔记页内的纯 UI 状态（搜索、回收站面板、封面加载失败）；
  * 笔记读写、草稿落盘、目录重绑与同步由 App 接线并通过 props 注入。
  */
+import { errorMessage as errorText } from '../../lib/errorMessage';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import MarkdownPreview from '../../components/MarkdownPreview';
 import NoteExternalIssues, { externalIssueKey } from '../../components/NoteExternalIssues';
@@ -336,13 +337,6 @@ function NotesRebindPrompt({
   );
 }
 
-function errorText(error: unknown): string {
-  if (error && typeof error === 'object' && 'userMessage' in error) {
-    const message = (error as { userMessage?: unknown }).userMessage;
-    if (typeof message === 'string' && message) return message;
-  }
-  return error instanceof Error && error.message ? error.message : String(error);
-}
 
 export default function NotesView(props: NotesViewProps) {
   const {

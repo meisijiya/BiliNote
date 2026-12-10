@@ -16,6 +16,7 @@ import { HISTORY_DIR, TRASH_DIR } from '../lib/notes/history';
 import { migrateNotes, type MigrateNotesOptions } from '../lib/notes/migrate';
 import { buildNoteFilePaths } from '../lib/notes/safeSegment';
 import { db, type NoteRow } from '../lib/storage/db';
+import { cleanupTrashNotes } from '../lib/notes/trash';
 import {
   fakeDirectoryHandle,
   fakeFileHandle,
@@ -297,7 +298,7 @@ describe('重复 noteKey', () => {
 
     const entries = trashEntries();
     expect(entries).toHaveLength(1);
-    expect(entries[0]!.name).toBe(`300-${key}`);
+    expect(entries[0]!.name).toBe(`${NOW}-${key}`);
 
     const archiveDir = expectedPath(newest)[0]!;
     const archivedNames = [...entries[0]!.children.get(archiveDir)!.files.keys()].sort();
@@ -321,9 +322,42 @@ describe('重复 noteKey', () => {
     ]);
     const trashed = report.results.filter((item) => item.status === 'trashed-duplicate');
     expect(trashed.map((item) => item.trashPath)).toEqual([
-      [TRASH_DIR, `300-${key}`, archiveDir, `重复课程 (row ${middle.id}).md`],
-      [TRASH_DIR, `300-${key}`, archiveDir, `重复课程 (row ${oldest.id}).md`],
+      [TRASH_DIR, `${NOW}-${key}`, archiveDir, `重复课程 (row ${middle.id}).md`],
+      [TRASH_DIR, `${NOW}-${key}`, archiveDir, `重复课程 (row ${oldest.id}).md`],
     ]);
+  });
+
+  it('旧行的落选副本用迁移时间归档，不会被 30 天清理立即永久删除', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const old = NOW - 40 * DAY;
+    const kept = await seedRow({
+      bvid: 'BVold',
+      cid: 9,
+      title: '旧课程',
+      contentMd: '# 保留',
+      createdAt: old,
+      updatedAt: old,
+    });
+    await seedRow({
+      bvid: 'BVold',
+      cid: 9,
+      title: '旧课程',
+      contentMd: '# 落选',
+      createdAt: old,
+      updatedAt: old - 1,
+    });
+
+    const report = await migrateNotes(deps());
+    expect(report.counts).toMatchObject({ written: 1, trashed: 1 });
+    const key = noteKeyOf(kept);
+    expect(trashEntries().map((entry) => entry.name)).toEqual([`${NOW}-${key}`]);
+
+    const cleaned = await cleanupTrashNotes(
+      { files, index: db.noteIndex, now: () => NOW },
+      { now: NOW + 1 },
+    );
+    expect(cleaned.removed).toEqual([]);
+    expect(trashEntries()).toHaveLength(1);
   });
 });
 

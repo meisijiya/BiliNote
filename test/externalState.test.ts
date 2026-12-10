@@ -375,6 +375,21 @@ describe('重复 noteKey', () => {
     expect(result.skipped).toEqual([COPY]);
     expect((await db.noteIndex.get(KEY))?.path).toEqual(MAIN);
   });
+
+  it('旧风格后缀键（<key>-standard）的文件可作为正式条目保留', async () => {
+    await writeNoteFile(MAIN, { noteKey: `${KEY}-standard` });
+    await writeNoteFile(COPY, { noteKey: `${KEY}-standard` });
+
+    const result = await keepDuplicateAsOfficial(deps(), {
+      noteKey: KEY,
+      keepPath: MAIN,
+      copyPaths: [MAIN, COPY],
+    });
+
+    expect(result.trashed).toEqual([COPY]);
+    expect(result.indexRow).toMatchObject({ noteKey: KEY, path: MAIN });
+    expect((await db.noteIndex.get(KEY))?.path).toEqual(MAIN);
+  });
 });
 
 describe('文件缺失', () => {

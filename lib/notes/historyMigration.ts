@@ -49,7 +49,7 @@ export type HistoryConflictChoice = 'keep-canonical' | 'keep-legacy';
 type HistoryFiles = Pick<FileService, 'listDirectory' | 'readText' | 'writeText' | 'remove'>;
 
 function isNotFound(error: unknown): boolean {
-  return error instanceof FileServiceError && error.code === 'not-found';
+  return error instanceof FileServiceError && error.kind === 'not-found';
 }
 
 async function readOptional(files: HistoryFiles, path: string[]): Promise<string | undefined> {

@@ -122,7 +122,7 @@ function samePath(a: readonly string[], b: readonly string[]): boolean {
 }
 
 function isNotFound(error: unknown): boolean {
-  return error instanceof FileServiceError && error.code === 'not-found';
+  return error instanceof FileServiceError && error.kind === 'not-found';
 }
 
 /**
@@ -414,7 +414,8 @@ export async function keepDuplicateAsOfficial(
   const now = deps.now ?? Date.now;
   const keepPath = [...input.keepPath];
   const official = await loadNoteAt(deps.files, keepPath);
-  if (official.meta.noteKey !== input.noteKey) {
+  // 旧文件的 frontmatter 可能带风格后缀；身份比较按 canonical noteKey
+  if (canonicalNoteKey(official.meta.noteKey) !== input.noteKey) {
     throw new FileServiceError(
       'invalid-request',
       `要保留的文件 frontmatter 是 ${official.meta.noteKey}，不是 ${input.noteKey}：${keepPath.join('/')}`,
@@ -441,7 +442,7 @@ export async function keepDuplicateAsOfficial(
     const doc = parseNoteFile(text);
     meta = doc ? readNoteMeta(doc) : undefined;
     // 外部已把副本改成别的 noteKey / 不是笔记文件：不再属于重复键，保持原样
-    if (!meta || meta.noteKey !== input.noteKey) {
+    if (!meta || canonicalNoteKey(meta.noteKey) !== input.noteKey) {
       skipped.push(path);
       continue;
     }
@@ -458,7 +459,7 @@ export async function keepDuplicateAsOfficial(
   }
 
   const indexRow = buildNoteIndexRow(
-    official.meta,
+    { ...official.meta, noteKey: input.noteKey },
     keepPath,
     official.hasBlocks,
     now(),
