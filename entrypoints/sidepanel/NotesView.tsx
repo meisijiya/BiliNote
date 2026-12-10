@@ -379,9 +379,11 @@ export default function NotesView(props: NotesViewProps) {
   const [noteVersions, setNoteVersions] = useState<NoteHistoryVersion[] | null>(null);
   const [noteVersionsBusy, setNoteVersionsBusy] = useState(false);
   const [noteVersionsError, setNoteVersionsError] = useState('');
-  const [noteVersionView, setNoteVersionView] = useState<{ name: string; body: string } | null>(
-    null,
-  );
+  const [noteVersionView, setNoteVersionView] = useState<{
+    path: string;
+    name: string;
+    body: string;
+  } | null>(null);
   /** 用户已关闭的外部变化提示（跨会话持久化；null = 尚未读完存储） */
   const [dismissedIssues, setDismissedIssues] = useState<ReadonlySet<string> | null>(null);
   /** 当前分P胶囊：切换后滚到可见区域（分P多时靠横向滑动） */
@@ -447,7 +449,11 @@ export default function NotesView(props: NotesViewProps) {
     try {
       const text = await readNoteHistoryVersion(version.path);
       const doc = parseNoteFile(text);
-      setNoteVersionView({ name: version.name, body: doc?.body ?? text });
+      setNoteVersionView({
+        path: version.path.join('/'),
+        name: version.name,
+        body: doc?.body ?? text,
+      });
     } catch (error) {
       setNoteVersionsError(errorText(error));
     } finally {
@@ -916,13 +922,16 @@ export default function NotesView(props: NotesViewProps) {
               {noteVersions && noteVersions.length > 0 && (
                 <ul className="mt-1.5 space-y-0.5">
                   {noteVersions.map((version) => {
-                    const selected = noteVersionView?.name === version.name;
+                    // 同名版本可能分别来自旧键目录与 canonical 目录：路径才是唯一标识
+                    const pathText = version.path.join('/');
+                    const selected = noteVersionView?.path === pathText;
                     return (
-                      <li key={version.name}>
+                      <li key={pathText}>
                         <button
                           type="button"
                           disabled={noteVersionsBusy}
                           onClick={() => void openNoteVersion(version)}
+                          title={pathText}
                           className={`w-full rounded-[6px] px-1.5 py-1 text-left text-[11px] transition-colors ${
                             selected
                               ? 'bg-brand-soft text-brand-500 dark:bg-brand-soft-dark dark:text-brand-300'
@@ -940,7 +949,10 @@ export default function NotesView(props: NotesViewProps) {
               {noteVersionView && (
                 <div className="mt-2 max-h-80 overflow-y-auto rounded-[8px] bg-surface-2/50 p-2 dark:bg-surface-2-dark/50">
                   <div className="mb-1 flex items-center gap-2 text-[11px] text-ink-3 dark:text-ink-3-dark">
-                    <span className="min-w-0 flex-1 truncate font-mono" title={noteVersionView.name}>
+                    <span
+                      className="min-w-0 flex-1 truncate font-mono"
+                      title={noteVersionView.path}
+                    >
                       {noteVersionView.name}
                     </span>
                     <button
