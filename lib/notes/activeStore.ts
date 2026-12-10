@@ -8,6 +8,7 @@
  * 调用方只依赖返回的 NoteStore 与 NoteAccess，不感知存储细节。
  */
 import { db } from '../storage/db';
+import type { VisualBlock } from '../summarize/types';
 import { loadBindingDir, resolveBindingState, type BindingStatus } from './bindingDir';
 import { createFileNoteStore } from './fileNoteStore';
 import { listLegacyPreviewNotes } from './legacyPreview';
@@ -50,6 +51,8 @@ import {
   type HistoryConflictChoice,
 } from './historyMigration';
 import { FileServiceError, type FileService } from './fileService';
+import { blocksSidecarPath, parseBlocksSidecar } from './blocksSidecar';
+import { parseNoteFile } from './frontmatter';
 
 export type NoteStoreMode = 'file' | 'dexie-preview' | 'index-only';
 
@@ -208,14 +211,36 @@ export function externalNoteHistory(noteKey: string): Promise<NoteHistoryVersion
   return listNoteHistoryVersions(panelFileService(), noteKey);
 }
 
-/** 读取一份历史版本原文（只读；仅允许 `.history/` 下的文件） */
-export function readNoteHistoryVersion(path: readonly string[]): Promise<string> {
+/** 一份历史版本的可恢复内容：正文 +（若有）当时的可视化块 sidecar */
+export interface NoteHistorySnapshot {
+  body: string;
+  blocks?: VisualBlock[];
+}
+
+function isNotFoundError(error: unknown): boolean {
+  if (error instanceof FileServiceError) return error.kind === 'not-found';
+  return error instanceof Error && error.name === 'NotFoundError';
+}
+
+/** 读取一份历史版本（只读；仅允许 `.history/` 下的文件） */
+export async function readNoteHistorySnapshot(
+  path: readonly string[],
+): Promise<NoteHistorySnapshot> {
   if (path[0] !== HISTORY_DIR || path.length < 3) {
-    return Promise.reject(
-      new FileServiceError('invalid-path', '历史版本路径非法'),
-    );
+    throw new FileServiceError('invalid-path', '历史版本路径非法');
   }
-  return panelFileService().readText([...path]);
+  const files = panelFileService();
+  const text = await files.readText([...path]);
+  const doc = parseNoteFile(text);
+  const body = doc?.body ?? text;
+  let blocks: VisualBlock[] | undefined;
+  try {
+    const blocksText = await files.readText(blocksSidecarPath([...path]));
+    blocks = parseBlocksSidecar(blocksText);
+  } catch (error) {
+    if (!isNotFoundError(error)) throw error;
+  }
+  return { body, ...(blocks && blocks.length > 0 ? { blocks } : {}) };
 }
 
 // ---- 历史版本冲突（同名版本两处内容不同）：检测与用户处理 ----

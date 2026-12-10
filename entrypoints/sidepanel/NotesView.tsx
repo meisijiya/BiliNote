@@ -36,9 +36,8 @@ import {
   keepExternalDuplicate,
   listTrashEntries,
   noteForPart,
-  parseNoteFile,
   purgeTrashEntry,
-  readNoteHistoryVersion,
+  readNoteHistorySnapshot,
   removeExternalMissingIndex,
   restoreTrashEntry,
   searchNoteCards,
@@ -49,6 +48,7 @@ import {
   type TrashEntry,
 } from '../../lib/notes';
 import type { PendingNoteWriteCounts } from '../../lib/notes/pendingWrites';
+import type { VisualBlock } from '../../lib/summarize/types';
 import type {
   HistoryConflict,
   HistoryConflictChoice,
@@ -111,6 +111,8 @@ export interface NotesViewProps {
   onRebind: () => void;
   onOpenExternalNote: (noteKey: string) => void;
   onNotesChanged: () => Promise<void>;
+  /** 用历史版本替换当前正文；当前版本会先归档进 .history/ */
+  onRestoreVersion: (contentMd: string, blocks?: VisualBlock[]) => Promise<boolean>;
   onRefreshExternalNotes: () => Promise<void>;
   /** 笔记区提示（外部文件动作失败等；与详情顶部提示共用） */
   onNotice: (message: string) => void;
@@ -374,7 +376,7 @@ export default function NotesView(props: NotesViewProps) {
   const [trashOpen, setTrashOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyBusy, setHistoryBusy] = useState<string | null>(null);
-  /** 当前笔记的历史版本列表（只读）与正在预览的一版 */
+  /** 当前笔记的历史版本列表（最近 10 个）与正在预览的一版 */
   const [noteVersionsOpen, setNoteVersionsOpen] = useState(false);
   const [noteVersions, setNoteVersions] = useState<NoteHistoryVersion[] | null>(null);
   const [noteVersionsBusy, setNoteVersionsBusy] = useState(false);
@@ -383,6 +385,7 @@ export default function NotesView(props: NotesViewProps) {
     path: string;
     name: string;
     body: string;
+    blocks?: VisualBlock[];
   } | null>(null);
   /** 用户已关闭的外部变化提示（跨会话持久化；null = 尚未读完存储） */
   const [dismissedIssues, setDismissedIssues] = useState<ReadonlySet<string> | null>(null);
@@ -447,15 +450,42 @@ export default function NotesView(props: NotesViewProps) {
     setNoteVersionsBusy(true);
     setNoteVersionsError('');
     try {
-      const text = await readNoteHistoryVersion(version.path);
-      const doc = parseNoteFile(text);
+      const snapshot = await readNoteHistorySnapshot(version.path);
       setNoteVersionView({
         path: version.path.join('/'),
         name: version.name,
-        body: doc?.body ?? text,
+        body: snapshot.body,
+        ...(snapshot.blocks ? { blocks: snapshot.blocks } : {}),
       });
     } catch (error) {
       setNoteVersionsError(errorText(error));
+    } finally {
+      setNoteVersionsBusy(false);
+    }
+  };
+
+  const restoreNoteVersion = async () => {
+    if (!noteVersionView || noteVersionsBusy) return;
+    const confirmed = window.confirm(
+      '用该历史版本替换当前正文？\n当前版本会先存入 .history/，之后可以再切换回来。',
+    );
+    if (!confirmed) return;
+    setNoteVersionsBusy(true);
+    setNoteVersionsError('');
+    try {
+      const restored = await props.onRestoreVersion(
+        noteVersionView.body,
+        noteVersionView.blocks,
+      );
+      if (!restored) return;
+      setNoteVersionView(null);
+      if (activeNoteKey) {
+        try {
+          setNoteVersions((await externalNoteHistory(activeNoteKey)).slice(0, 10));
+        } catch (error) {
+          setNoteVersionsError(errorText(error));
+        }
+      }
     } finally {
       setNoteVersionsBusy(false);
     }
@@ -904,7 +934,7 @@ export default function NotesView(props: NotesViewProps) {
             <div className="mt-2 rounded-[10px] border border-line dark:border-line-dark p-2.5">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-2 dark:text-ink-2-dark">
                 <ClockIcon size={12} className="shrink-0" />
-                <span className="min-w-0 flex-1">历史版本（只读，最近 10 个）</span>
+                <span className="min-w-0 flex-1">历史版本（最近 10 个）</span>
                 {noteVersionsBusy && (
                   <span className="shrink-0 text-ink-3 dark:text-ink-3-dark">读取中…</span>
                 )}
@@ -916,7 +946,7 @@ export default function NotesView(props: NotesViewProps) {
               )}
               {!noteVersionsBusy && noteVersions && noteVersions.length === 0 && (
                 <p className="mt-1 text-[11px] text-ink-3 dark:text-ink-3-dark">
-                  还没有历史版本；覆盖或被重新生成后，旧版本会出现在这里。
+                  还没有历史版本；覆盖或被重新生成后，旧版本会出现在这里，可切换回去。
                 </p>
               )}
               {noteVersions && noteVersions.length > 0 && (
@@ -955,6 +985,16 @@ export default function NotesView(props: NotesViewProps) {
                     >
                       {noteVersionView.name}
                     </span>
+                    {canWriteNotes && (
+                      <button
+                        type="button"
+                        disabled={noteVersionsBusy}
+                        onClick={() => void restoreNoteVersion()}
+                        className="shrink-0 cursor-pointer font-medium text-brand-500 underline-offset-2 hover:underline dark:text-brand-300"
+                      >
+                        恢复此版本
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setNoteVersionView(null)}
@@ -964,6 +1004,11 @@ export default function NotesView(props: NotesViewProps) {
                     </button>
                   </div>
                   <MarkdownPreview markdown={noteVersionView.body} onSeek={props.onSeek} />
+                  {noteVersionView.blocks && noteVersionView.blocks.length > 0 && (
+                    <div className="mt-2">
+                      <VisualBlocks blocks={noteVersionView.blocks} onSeek={props.onSeek} />
+                    </div>
+                  )}
                 </div>
               )}
             </div>

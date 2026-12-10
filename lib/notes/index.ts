@@ -27,7 +27,7 @@ export {
   keepExternalDuplicate,
   removeExternalMissingIndex,
   externalNoteHistory,
-  readNoteHistoryVersion,
+  readNoteHistorySnapshot,
   listHistoryConflicts,
   resolveHistoryConflictEntry,
 } from './activeStore';

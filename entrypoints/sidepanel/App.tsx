@@ -90,6 +90,7 @@ import {
   type NoteStyle,
   type VideoIdentity,
 } from '../../lib/summarize';
+import type { VisualBlock } from '../../lib/summarize/types';
 import RichText from '../../components/RichText';
 import SectionPoints from '../../components/SectionPoints';
 
@@ -1056,6 +1057,60 @@ export default function App() {
       void refreshSyncInfo(saved.noteKey);
     } catch (e) {
       setNoteNotice(`覆盖保存失败：${errorUserMessage(e)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /**
+   * 切换到历史版本：先落盘未保存草稿，再用历史正文+blocks 覆盖当前文件。
+   * 文件服务会把被替换的当前版本写入 `.history/`，因此可再切回。
+   */
+  const restoreNoteVersion = async (
+    contentMd: string,
+    blocks?: VisualBlock[],
+  ): Promise<boolean> => {
+    const key = activeNoteKeyRef.current;
+    if (!key) return false;
+    setSaving(true);
+    try {
+      const flushed = await flushDraft();
+      if (!flushed) {
+        setNoteNotice('有未保存的编辑或未处理的冲突，已取消切换版本');
+        return false;
+      }
+      const saved = await noteStore.save(
+        key,
+        { contentMd, blocks: blocks ?? [] },
+        {
+          expectedRev: noteRevRef.current,
+          ...(noteHashRef.current !== undefined
+            ? { expectedContentHash: noteHashRef.current }
+            : {}),
+        },
+      );
+      noteRevRef.current = saved.rev;
+      noteHashRef.current = saved.contentHash;
+      setDraft(contentMd);
+      setSavedDraft(contentMd);
+      setNoteConflict(null);
+      setIndexStale(false);
+      setNoteNotice('已切换到该历史版本；原版本已存入 .history/');
+      if (ctxRef.current) void loadNotes(ctxRef.current.bvid);
+      void browser.runtime
+        .sendMessage({ type: 'noteSaved', noteKey: saved.noteKey })
+        .catch(() => {});
+      void refreshSyncInfo(saved.noteKey);
+      return true;
+    } catch (e) {
+      if (errorKind(e) === 'conflict') {
+        const latest = (e as { latest?: NoteRecord }).latest;
+        setNoteConflict(latest !== undefined ? { latest } : {});
+        setNoteNotice('当前文件已被外部修改，已取消切换；请先处理冲突');
+      } else {
+        setNoteNotice(`切换版本失败：${errorUserMessage(e)}`);
+      }
+      return false;
     } finally {
       setSaving(false);
     }
@@ -2231,6 +2286,7 @@ export default function App() {
             onRebind={() => void onRebindNotesDirectory()}
             onOpenExternalNote={openDetailNote}
             onNotesChanged={reloadNoteList}
+            onRestoreVersion={restoreNoteVersion}
             onRefreshExternalNotes={refreshExternalState}
             onNotice={setNoteNotice}
             onMissingFileIndexRemoved={clearNoteIfActive}
