@@ -24,7 +24,8 @@ import {
   type NotionSyncStatus,
 } from '../storage';
 import { getBackgroundNoteStore } from '../notes/backgroundStore';
-import type { NoteStore } from '../notes/types';
+import { computeContentHash } from '../notes/contentHash';
+import type { NoteRecord, NoteStore } from '../notes/types';
 import { syncMarkdown } from '../summarize/markdown';
 import { buildConnector, getActiveConnectorProfile } from './registry';
 import { syncNoteWithStoredConfig } from './notionConnector';
@@ -98,6 +99,14 @@ function sameNotionScope(
   return true;
 }
 
+/**
+ * 按磁盘上的正文重算摘要：外部编辑器只改正文时不会更新 frontmatter 的
+ * contentHash，直接比较它会误判「未变」而跳过推送。
+ */
+function currentContentHash(note: NoteRecord): string {
+  return computeContentHash({ meta: note, body: note.contentMd, blocks: note.blocks });
+}
+
 /** 上次成功同步的内容摘要与当前文件一致 → 无需推送 */
 function unchanged(
   row: { syncStatus: string; contentHash?: string } | undefined,
@@ -132,6 +141,7 @@ export async function syncNoteToTarget(
   if (!note) {
     throw new Error('笔记文件不存在或暂时无法读取，已中止同步；请先在笔记页保存到文件');
   }
+  const contentHash = currentContentHash(note);
 
   // ---- Notion：既有路径（保留 lastEditedTime 远端冲突检测） ----
   if (profile.kind === 'notion') {
@@ -145,7 +155,7 @@ export async function syncNoteToTarget(
         rootPageId: config.rootPageId,
         ...(config.botId ? { botId: config.botId } : {}),
       });
-    if (existing && inScope && !opts?.force && unchanged(existing, note.contentHash)) {
+    if (existing && inScope && !opts?.force && unchanged(existing, contentHash)) {
       return notionRow(existing, profile.id, noteKey, true);
     }
     const sync =
@@ -169,7 +179,7 @@ export async function syncNoteToTarget(
     : undefined;
 
   const existing = await getConnectorSync(noteKey, profile.id);
-  if (existing && !opts?.force && unchanged(existing, note.contentHash)) {
+  if (existing && !opts?.force && unchanged(existing, contentHash)) {
     return connectorRow(existing, profile.id, noteKey, true);
   }
 
@@ -197,7 +207,7 @@ export async function syncNoteToTarget(
       lastSyncedAt: Date.now(),
       syncStatus: 'synced',
       error: undefined,
-      ...(note.contentHash ? { contentHash: note.contentHash } : {}),
+      contentHash,
     };
     await saveConnectorSync(done);
     return connectorRow(done, profile.id, noteKey);

@@ -190,6 +190,23 @@ describe('syncNoteToTarget 路由（文件是正文来源）', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('外部只改正文（frontmatter hash 未更新）→ 不按旧 hash 跳过', async () => {
+    const note = await seedNoteFile();
+    await seedBridgeProfile();
+    const { calls, fetchImpl } = bridgeFetchOk();
+    const deps = syncDeps({ connectorDeps: { fetchImpl } });
+
+    await syncNoteToTarget(NOTE_KEY, { deps });
+    const text = await files.readText(note.filePath!);
+    await files.writeText(note.filePath!, text.replace('# 笔记内容', '# 外部改过的正文'));
+
+    const row = await syncNoteToTarget(NOTE_KEY, { deps });
+
+    expect(row.skipped).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.body.content).toBe('# 外部改过的正文');
+  });
+
   it('内容变化 → 哈希变化后再次推送（append 沿用 externalId）', async () => {
     const note = await seedNoteFile();
     await seedBridgeProfile();
