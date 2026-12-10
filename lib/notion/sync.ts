@@ -15,7 +15,7 @@
  * 冲突检测：以持久化的 `notionLastEditedTime`（上次同步完成后 Notion 页面的
  * last_edited_time）为基线 —— 写入前 GET 目标页，若其 last_edited_time 与基线
  * 不同（远端被改过），且本地笔记在上次同步后也有修改（note.updatedAt >
- * lastSyncedAt），判定双方都改过 → 状态置为 conflict，不写任何内容；调用方传
+ * lastSyncedAt，或笔记 contentHash 与映射记录不同），判定双方都改过 → 状态置为 conflict，不写任何内容；调用方传
  * force:true 可强制覆盖。仅远端改过（本地未动）不算冲突，按本地内容覆盖。
  * 绝不拿远端时间跟本地时钟比较（时钟偏差会误判）。
  *
@@ -151,7 +151,13 @@ export async function syncNoteToNotion(
       // 基线语义：远端是否被改，只跟持久化基线 notionLastEditedTime 比（字符串原样比较），
       // 不拿远端时间跟本地时钟比 —— 时钟偏差不该造成误判
       const remoteChanged = page.lastEditedTime !== base.notionLastEditedTime;
-      const localChanged = note.updatedAt > base.lastSyncedAt;
+      // updatedAt 只反映插件写入：外部编辑器改正文不会更新它。因此同时比较
+      // contentHash，避免「外部改了正文 + 远端也改过」时误判成本地未动而覆盖远端。
+      const hashChanged =
+        base.contentHash !== undefined &&
+        note.contentHash !== undefined &&
+        note.contentHash !== base.contentHash;
+      const localChanged = note.updatedAt > base.lastSyncedAt || hashChanged;
       if (remoteChanged && localChanged) {
         const row: NotionMappingRow = {
           ...base,

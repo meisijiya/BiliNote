@@ -231,6 +231,31 @@ describe('syncNoteToNotion 页面树同步', () => {
     expect(calls.updatePageTitle).toEqual([]);
   });
 
+  it('外部改正文（updatedAt 未变）且远端改过 → 按 contentHash 判定 conflict', async () => {
+    const m = memStorage();
+    // 正文已被外部编辑器改过，但 frontmatter 的 updatedAt 仍是旧值
+    m.notes.set(KEY_P2, makeNote({ updatedAt: 100, contentHash: 'hash-new' }));
+    m.videos.set('BV1test', {
+      title: '操作系统课程',
+      pages: [
+        { cid: 1, part: 'P1 导论' },
+        { cid: 2, part: 'P2 进程管理' },
+      ],
+    });
+    m.mappings.set(KEY_P2, syncedMapping({ contentHash: 'hash-old' }));
+    const { client, calls } = mockClient({ editedTime: iso(7000) });
+
+    const row = await syncNoteToNotion({
+      client,
+      rootPageId: 'root-1',
+      noteKey: KEY_P2,
+      storage: m.storage,
+    });
+
+    expect(row.syncStatus).toBe('conflict');
+    expect(calls.append).toEqual([]);
+  });
+
   it('时钟偏差不误判：远端时间晚于本地 lastSyncedAt 但等于基线 → 不冲突（P1.4 基线语义）', async () => {
     const m = memStorage();
     m.notes.set(KEY_P2, makeNote({ updatedAt: 6000 }));
