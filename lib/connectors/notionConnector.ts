@@ -26,6 +26,7 @@ import {
   type NotionMappingRow,
 } from '../storage';
 import { getBackgroundNoteStore } from '../notes/backgroundStore';
+import { computeContentHash } from '../notes/contentHash';
 import type { NoteRecord, NoteStore } from '../notes/types';
 import type {
   ConnectorDeps,
@@ -38,6 +39,12 @@ import type {
 
 /** 文件化 NoteRecord → 既有同步路径消费的 NoteRow（正文/摘要都来自文件） */
 function toNoteRow(record: NoteRecord): NoteRow {
+  // frontmatter 的 contentHash 在外部只改正文时是旧的；映射与跳过判断必须用重算值
+  const contentHash = computeContentHash({
+    meta: record,
+    body: record.contentMd,
+    blocks: record.blocks,
+  });
   return {
     bvid: record.bvid,
     cid: record.cid,
@@ -48,7 +55,7 @@ function toNoteRow(record: NoteRecord): NoteRow {
     dirty: record.dirty,
     style: record.style,
     ...(record.blocks ? { blocks: record.blocks } : {}),
-    ...(record.contentHash ? { contentHash: record.contentHash } : {}),
+    contentHash,
     rev: record.rev,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,

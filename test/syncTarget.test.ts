@@ -23,6 +23,8 @@ import {
   type SyncTargetDeps,
 } from '../lib/connectors/syncTarget';
 import { createFileService, FileServiceError, type FileService } from '../lib/notes/fileService';
+import { computeContentHash } from '../lib/notes/contentHash';
+import { createNotionSyncStorage } from '../lib/connectors/notionConnector';
 import { createFileNoteStore } from '../lib/notes/fileNoteStore';
 import type { NoteRecord, NoteStore } from '../lib/notes/types';
 import { fakeDirectoryHandle, type FakeDirectoryHandle } from './fakeDirectoryHandle';
@@ -319,6 +321,22 @@ describe('syncNoteToTarget 路由（文件是正文来源）', () => {
     });
     expect(notionSync).toHaveBeenCalledWith(NOTE_KEY, true);
     expect(forced.skipped).toBeUndefined();
+  });
+
+  it('notion：存储层按正文重算 contentHash，外部改正文后不把旧 hash 写进映射', async () => {
+    const note = await seedNoteFile();
+    const storage = createNotionSyncStorage({ noteStore: store });
+    const text = await files.readText(note.filePath!);
+    await files.writeText(note.filePath!, text.replace('# 笔记内容', '# 外部正文'));
+
+    const row = await storage.getNote(NOTE_KEY);
+
+    expect(row?.contentMd).toBe('# 外部正文');
+    expect(row?.contentHash).not.toBe(note.contentHash);
+    const current = (await store.get(NOTE_KEY))!;
+    expect(row?.contentHash).toBe(
+      computeContentHash({ meta: current, body: current.contentMd, blocks: current.blocks }),
+    );
   });
 
   it('notion：换了根页面（scope 不一致）→ 不跳过，重建页面树', async () => {
