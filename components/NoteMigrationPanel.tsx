@@ -16,7 +16,7 @@ import {
   type MigrationReport,
 } from '../lib/notes/migrate';
 import { createPanelFileService } from '../lib/notes/panelFileService';
-import { db } from '../lib/storage';
+import { backfillStudyEvents, db } from '../lib/storage';
 
 interface NoteMigrationPanelProps {
   /** panel：设置页常驻；banner：笔记页仅在需要迁移时出现 */
@@ -65,6 +65,9 @@ export default function NoteMigrationPanel({
       setError('');
       setProgress({ done: 0, total: sourceCount ?? 0 });
       try {
+        // 迁移成功后会删除 Dexie 源行；先补一次学习统计回填，
+        // 否则 note:<id> 事件在「我的」首次打开前就失去数据源。
+        await backfillStudyEvents();
         const nextReport = await migrateNotes(
           {
             notes: db.notes,
