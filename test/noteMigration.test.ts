@@ -1,6 +1,6 @@
 // 存量笔记迁移：正常写盘、重复键回收站、冲突三策略、幂等、失败隔离与重试
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { computeContentHash } from '../lib/notes/contentHash';
 import {
   FileServiceError,
@@ -479,6 +479,16 @@ describe('目标文件冲突策略', () => {
 });
 
 describe('幂等与失败重试', () => {
+  it('没有落选行时不扫描回收站', async () => {
+    await seedRow({ bvid: 'BVscan', title: '无重复课程' });
+    const spy = vi.spyOn(files, 'listTrash');
+
+    await migrateNotes(deps());
+
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
   it('重复执行不重写一致文件、不重复写回收站，并重建被清空的索引', async () => {
     const kept = await seedRow({ bvid: 'BVidem', cid: 1, title: '幂等课程', contentMd: '# 保留' });
     await seedRow({

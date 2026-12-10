@@ -681,9 +681,11 @@ export async function migrateNotes(
     if (keptOutcome.conflict) conflicts.push(keptOutcome.conflict);
     emit(keptOutcome.result);
 
-    const timestamp = await archiveTimestamp(deps, noteKey);
-    for (const duplicate of duplicates) {
-      emit(await migrateDuplicate(deps, duplicate, noteKey, timestamp));
+    if (duplicates.length > 0) {
+      const timestamp = await archiveTimestamp(deps, noteKey);
+      for (const duplicate of duplicates) {
+        emit(await migrateDuplicate(deps, duplicate, noteKey, timestamp));
+      }
     }
   }
 
