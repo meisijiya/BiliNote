@@ -1325,15 +1325,22 @@ export default function NotesView(props: NotesViewProps) {
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={rebindBusy || !noteAccess || noteAccess.mode === 'file'}
+                disabled={rebindBusy || !noteAccess}
                 title={
                   noteAccess?.mode === 'file'
-                    ? '更换绑定目录请到设置页操作'
+                    ? '复制当前笔记目录到新位置并切换（旧目录保留）'
                     : '重新选择笔记目录并扫描已有笔记文件'
                 }
                 onClick={props.onRebind}
               >
-                <SettingsIcon size={12} /> {rebindBusy ? '扫描中…' : '重新绑定'}
+                <SettingsIcon size={12} />{' '}
+                {rebindBusy
+                  ? noteAccess?.mode === 'file'
+                    ? '更换中…'
+                    : '扫描中…'
+                  : noteAccess?.mode === 'file'
+                    ? '更换目录'
+                    : '重新绑定'}
               </Button>
               <span className="ml-auto shrink-0 text-[11px] text-ink-3 dark:text-ink-3-dark tnum">
                 {visibleCards.length} 个视频 / {noteTotal} 篇

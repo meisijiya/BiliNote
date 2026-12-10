@@ -63,9 +63,11 @@ import {
   reauthorizeBinding,
   requestBindingPermission,
   resolveBindingState,
+  saveBindingCandidate,
   saveBindingDir,
   type BindingStatus,
 } from '../../lib/notes/bindingDir';
+import { createPanelFileService } from '../../lib/notes/panelFileService';
 import {
   countPendingNoteWritesByNoteKey,
   type PendingNoteWriteCounts,
@@ -845,6 +847,44 @@ export default function App() {
       const status = await resolveBindingState(handle);
       if (!canWriteNotesDirectory(status.state)) {
         setRebindMessage({ kind: 'err', text: bindingStateMessage(status) });
+        return;
+      }
+
+      // 已绑定且可用：更换目录 = 复制当前 BiliNote/ 树到新位置 → 逐文件校验 →
+      // 通过后才切换；旧目录原样保留（与设置页一致）。
+      if (noteAccessRef.current?.mode === 'file') {
+        const current = await loadBindingDir();
+        const sameEntry =
+          current !== null &&
+          typeof current.handle.isSameEntry === 'function' &&
+          (await current.handle.isSameEntry(handle));
+        if (sameEntry) {
+          setRebindMessage({ kind: 'err', text: '选择的是当前绑定目录，无需更换。' });
+          return;
+        }
+        await saveBindingCandidate(handle);
+        const changed = await createPanelFileService().changeBindingDirectory();
+        if (!changed.switched) {
+          setRebindMessage({
+            kind: 'err',
+            text: '复制或校验未通过，仍使用原绑定目录。请到设置页查看失败项后重试。',
+          });
+          return;
+        }
+        const replaced =
+          changed.overwritten > 0 ? `，覆盖 ${changed.overwritten} 个同名文件` : '';
+        setRebindMessage({
+          kind: 'ok',
+          text: `已更换到「${handle.name}」：复制 ${changed.copied} 个文件、跳过 ${changed.skipped} 个一致文件${replaced}，逐文件校验通过。旧目录中的文件保持原样。`,
+        });
+        setNoteNotice('');
+        void browser.runtime.sendMessage({ type: 'bindingChanged' }).catch(() => {});
+        setNoteAccess(await resolveNoteAccess());
+        await refreshExternalState();
+        await reloadNoteList();
+        void browser.runtime
+          .sendMessage({ type: 'flushPendingNoteWrites' })
+          .catch(() => {});
         return;
       }
 
