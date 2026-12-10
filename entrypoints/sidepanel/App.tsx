@@ -1096,7 +1096,8 @@ export default function App() {
       setNoteConflict(null);
       setIndexStale(false);
       setNoteNotice('已切换到该历史版本；原版本已存入 .history/');
-      if (ctxRef.current) void loadNotes(ctxRef.current.bvid);
+      // 恢复会替换 blocks：有视频走 loadNotes，无视频走 loadAllNotes，否则详情仍用旧记录
+      void reloadNoteList();
       void browser.runtime
         .sendMessage({ type: 'noteSaved', noteKey: saved.noteKey })
         .catch(() => {});
