@@ -38,6 +38,7 @@ import {
   type SubtitleSource,
 } from '../../lib/storage';
 import {
+  addDismissedNotice,
   detectExternalNotes,
   ensureTrashCleanup,
   noteStore,
@@ -53,6 +54,7 @@ import {
   type NoteAccess,
   type NoteRecord,
   type NoteRef,
+  loadDismissedNotices,
 } from '../../lib/notes';
 import {
   canWriteNotes as canWriteNotesDirectory,
@@ -234,8 +236,42 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [syncInfo, setSyncInfo] = useState<TargetSyncRow | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
-  /** 笔记区内联提示（身份守卫拦截 / CAS 冲突刷新 / 写盘失败） */
-  const [noteNotice, setNoteNotice] = useState('');
+  /** 笔记区内联提示（身份守卫拦截 / CAS 冲突刷新 / 写盘失败）；带 key 的提示可按问题身份持久关闭 */
+  const [noteNoticeState, setNoteNoticeState] = useState<{ text: string; key?: string }>({
+    text: '',
+  });
+  const setNoteNotice = useCallback((text: string) => {
+    setNoteNoticeState({ text });
+  }, []);
+  const setKeyedNoteNotice = useCallback((text: string, key: string) => {
+    setNoteNoticeState({ text, key });
+  }, []);
+  /** 用户关闭过的「问题型」提示（跨会话）；纯操作反馈不写这里 */
+  const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void loadDismissedNotices()
+      .then((keys) => {
+        if (!cancelled) setDismissedNotices(keys);
+      })
+      .catch(() => {
+        if (!cancelled) setDismissedNotices(new Set());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const noteNotice =
+    noteNoticeState.key && dismissedNotices?.has(noteNoticeState.key)
+      ? ''
+      : noteNoticeState.text;
+  const dismissNoteNotice = useCallback(() => {
+    const key = noteNoticeState.key;
+    setNoteNoticeState({ text: '' });
+    if (!key) return;
+    setDismissedNotices((prev) => new Set(prev ?? []).add(key));
+    void addDismissedNotice(key).catch(() => {});
+  }, [noteNoticeState.key]);
   /**
    * 保存冲突：文件在手写者读取后被外部改过。草稿原样保留，等用户选择
    * 「重新加载文件」（默认，文件赢）或「用我的版本覆盖」（旧文件进 .history/）。
@@ -762,12 +798,16 @@ export default function App() {
       const report = await detectExternalNotes();
       setExternalIssues(report.issues);
       if (report.reindexed > 0) {
-        setNoteNotice(`已按 frontmatter 重新索引 ${report.reindexed} 篇外部变化笔记`);
+        setKeyedNoteNotice(
+          `已按 frontmatter 重新索引 ${report.reindexed} 篇外部变化笔记`,
+          `reindexed:${report.reindexed}`,
+        );
       }
     } catch (error) {
       setExternalIssues([]);
-      setNoteNotice(
+      setKeyedNoteNotice(
         `扫描笔记目录失败：${errorUserMessage(error)}`,
+        `scan-error:${errorUserMessage(error)}`,
       );
     }
   }, []);
@@ -1267,7 +1307,7 @@ export default function App() {
       setSavedDraft(note.contentMd);
       setPreview(true);
       setSyncInfo(null);
-      setNoteNotice(unavailable);
+      setKeyedNoteNotice(unavailable, `unavailable:${note.noteKey}:${unavailable}`);
       setNoteConflict(null);
       // 文件 rev/hash 与索引不一致（外部改过）：提示可重新加载，由用户决定何时接受
       setIndexStale(note.indexStale === true);
@@ -1350,7 +1390,7 @@ export default function App() {
     // 全页详情默认渲染预览，编辑是显式切换
     setPreview(true);
     setSyncInfo(null);
-    setNoteNotice(unavailable);
+    setKeyedNoteNotice(unavailable, `unavailable:${src.noteKey}:${unavailable}`);
     setNoteConflict(null);
     setIndexStale(src.indexStale === true);
   };
@@ -2271,7 +2311,7 @@ export default function App() {
             rebindMessage={rebindMessage}
             hasBinding={noteAccess?.mode === 'index-only'}
             onReauthorize={() => void onReauthorizeNotesDirectory()}
-            onDismissNotice={() => setNoteNotice('')}
+            onDismissNotice={dismissNoteNotice}
             historyConflicts={historyConflicts}
             onResolveHistoryConflict={onResolveHistoryConflict}
             onDraftChange={onDraftChange}

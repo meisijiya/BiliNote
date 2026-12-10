@@ -348,6 +348,30 @@ export async function listNoteHistoryVersions(
   return versions;
 }
 
+/** 清空某份笔记的全部历史版本（含旧键目录）；返回删除的目录数。当前正文不受影响。 */
+export async function clearNoteHistory(
+  files: Pick<FileService, 'listDirectory' | 'remove'>,
+  noteKey: string,
+): Promise<number> {
+  let dirs;
+  try {
+    dirs = await files.listDirectory([HISTORY_DIR], { depth: 1 });
+  } catch (error) {
+    if (isNotFound(error)) return 0;
+    throw error;
+  }
+  const targets = dirs.filter(
+    (entry) =>
+      entry.kind === 'directory' &&
+      entry.path.length === 2 &&
+      canonicalNoteKey(entry.path[1]!) === noteKey,
+  );
+  for (const target of targets) {
+    await files.remove([...target.path], { recursive: true });
+  }
+  return targets.length;
+}
+
 interface LoadedNoteFile {
   doc: NoteFileDocument;
   meta: NoteFrontmatterMeta;

@@ -18,6 +18,7 @@ import {
   detectExternalNoteStates,
   externalIssueStates,
   flattenScannedNotes,
+  clearNoteHistory as clearHistoryVersions,
   keepDuplicateAsOfficial,
   listNoteHistoryVersions,
   removeMissingNoteIndex,
@@ -209,6 +210,11 @@ export function removeExternalMissingIndex(noteKey: string): Promise<boolean> {
 /** 文件缺失：列出 `.history/<noteKey>/` 里的历史版本（只读展示） */
 export function externalNoteHistory(noteKey: string): Promise<NoteHistoryVersion[]> {
   return listNoteHistoryVersions(panelFileService(), noteKey);
+}
+
+/** 清空某份笔记的全部历史版本（含旧键目录）；当前正文不受影响 */
+export function clearNoteHistory(noteKey: string): Promise<number> {
+  return clearHistoryVersions(panelFileService(), noteKey);
 }
 
 /** 一份历史版本的可恢复内容：正文 +（若有）当时的可视化块 sidecar */

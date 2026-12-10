@@ -7,6 +7,7 @@ import {
   detectExternalNoteStates,
   externalIssueStates,
   flattenScannedNotes,
+  clearNoteHistory,
   keepDuplicateAsOfficial,
   listNoteHistoryVersions,
   removeMissingNoteIndex,
@@ -458,5 +459,25 @@ describe('外部改正文（真实文件）', () => {
       { blocks: [{ type: 'callout', body: '结论' }] },
     );
     expect(await exists(MAIN)).toBe(true);
+  });
+});
+
+describe('清空历史版本', () => {
+  it('删除 canonical 与旧键目录，保留其他笔记历史与当前文件', async () => {
+    await writeNoteFile(MAIN);
+    await files.writeText(['.history', KEY, '500-1.md'], '# old');
+    await files.writeText(['.history', `${KEY}-standard`, '400-1.md'], '# legacy');
+    await files.writeText(['.history', 'BVother-1', '100-1.md'], '# other');
+
+    const removed = await clearNoteHistory(files, KEY);
+
+    expect(removed).toBe(2);
+    const history = await files.listDirectory(['.history'], { depth: 1 });
+    expect(history.map((entry) => entry.path.join('/'))).toEqual(['.history/BVother-1']);
+    expect(await exists(MAIN)).toBe(true);
+  });
+
+  it('没有历史目录时返回 0', async () => {
+    expect(await clearNoteHistory(files, KEY)).toBe(0);
   });
 });

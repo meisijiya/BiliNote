@@ -33,6 +33,7 @@ import {
 } from '../../components/icons';
 import {
   buildNoteCards,
+  clearNoteHistory,
   externalNoteHistory,
   HISTORY_KEEP,
   keepExternalDuplicate,
@@ -493,6 +494,26 @@ export default function NotesView(props: NotesViewProps) {
     }
   };
 
+  const clearVersions = async () => {
+    if (!activeNoteKey || noteVersionsBusy) return;
+    const confirmed = window.confirm(
+      '清空该笔记的全部历史版本？此操作不可恢复（当前正文不受影响）。',
+    );
+    if (!confirmed) return;
+    setNoteVersionsBusy(true);
+    setNoteVersionsError('');
+    try {
+      const removed = await clearNoteHistory(activeNoteKey);
+      setNoteVersions([]);
+      setNoteVersionView(null);
+      props.showToast(removed > 0 ? '已清空历史版本' : '没有可清空的历史版本');
+    } catch (error) {
+      setNoteVersionsError(errorText(error));
+    } finally {
+      setNoteVersionsBusy(false);
+    }
+  };
+
   const noteCards = useMemo(() => buildNoteCards(noteSource ?? []), [noteSource]);
   const visibleCards = useMemo(() => searchNoteCards(noteCards, noteQuery), [noteCards, noteQuery]);
   const activeCard = activeNote
@@ -939,6 +960,17 @@ export default function NotesView(props: NotesViewProps) {
                 <span className="min-w-0 flex-1">历史版本（最近 {HISTORY_KEEP} 个）</span>
                 {noteVersionsBusy && (
                   <span className="shrink-0 text-ink-3 dark:text-ink-3-dark">读取中…</span>
+                )}
+                {noteVersions && noteVersions.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={noteVersionsBusy}
+                    onClick={() => void clearVersions()}
+                    className="shrink-0 cursor-pointer text-[11px] font-normal text-ink-3 underline-offset-2 hover:text-red-500 hover:underline dark:text-ink-3-dark"
+                    title="删除该笔记的全部历史版本，当前正文不受影响"
+                  >
+                    清空
+                  </button>
                 )}
               </div>
               {noteVersionsError && (

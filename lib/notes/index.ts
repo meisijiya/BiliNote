@@ -27,6 +27,7 @@ export {
   keepExternalDuplicate,
   removeExternalMissingIndex,
   externalNoteHistory,
+  clearNoteHistory,
   readNoteHistorySnapshot,
   listHistoryConflicts,
   resolveHistoryConflictEntry,
@@ -39,3 +40,4 @@ export type {
 } from './activeStore';
 export * from './historyMigration';
 export * from './dismissedIssues';
+export * from './dismissedNotices';
